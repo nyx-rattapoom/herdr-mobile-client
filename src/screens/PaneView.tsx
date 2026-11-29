@@ -47,6 +47,7 @@ export type History =
       partial: boolean;
       loadingEarlier?: boolean;
       blocked?: 'screen' | 'unreadable';
+      end?: boolean;
     };
 
 export type Header =
@@ -61,13 +62,15 @@ export type Header =
   | 'history-unreadable'
   | 'history-failed'
   | 'history-shown'
-  | 'history-earlier';
+  | 'history-earlier'
+  | 'history-end';
 
 export function scrollbackHeader(output: PaneOutput | null, agent: boolean, history: History, busy = false): Header {
   if (history.kind === 'shown') {
     if (history.loadingEarlier) return 'history-earlier';
     if (history.blocked === 'screen') return 'history-screen';
     if (history.blocked === 'unreadable') return 'history-unreadable';
+    if (history.end) return 'history-end';
     return 'history-shown';
   }
   if (!output) return 'loading';
@@ -191,8 +194,10 @@ export function PaneView({ live, paneId, agent, agentStatus, footer, overlay }: 
       const rows = parseOutput(text);
       if (source === 'visible')
         return setHistory((h) => (h.kind === 'loading' ? (refused ? { kind: 'screen' } : { kind: 'unreadable' }) : h));
-      if (contentRows(rows) <= contentRows(parsedNow.current))
+      if (contentRows(rows) <= contentRows(parsedNow.current)) {
+        restore.current = null;
         return setHistory((h) => (h.kind === 'loading' ? { kind: 'none' } : h));
+      }
       restore.current = null;
       setFollow(true);
       setHistory((h) =>
@@ -220,14 +225,20 @@ export function PaneView({ live, paneId, agent, agentStatus, footer, overlay }: 
             : h,
         );
       }
-      if (contentRows(rows) <= contentRows(parsedNow.current))
+      if (contentRows(rows) <= contentRows(parsedNow.current)) {
+        restore.current = null;
         return setHistory((h) => (h.kind === 'shown' && h.loadingEarlier ? { kind: 'none' } : h));
+      }
       const next = rows.map((l) => layoutLine(l, TERM_FG, TERM_BG));
       setHistory((h) => {
         if (h.kind !== 'shown' || !h.loadingEarlier) return h;
+        if (next.length <= prevCount) {
+          restore.current = null;
+          return { kind: 'shown', lines: h.lines, partial: false, end: true };
+        }
         // Older lines are prepended above the rows in view; hold the reader's
         // place through the data swap the same way kept-row growth does.
-        restore.current = offsetY.current + Math.max(0, next.length - prevCount) * metrics.h;
+        restore.current = offsetY.current + (next.length - prevCount) * metrics.h;
         return { kind: 'shown', lines: next, partial: truncated };
       });
     } catch {
@@ -250,6 +261,7 @@ export function PaneView({ live, paneId, agent, agentStatus, footer, overlay }: 
   };
   const poke = () => {
     if (history.kind === 'shown') {
+      restore.current = null;
       setFollow(true);
       setHistory({ kind: 'idle' });
     }
@@ -325,7 +337,6 @@ export function PaneView({ live, paneId, agent, agentStatus, footer, overlay }: 
                   agent={!!agent}
                   lines={output?.lines ?? 0}
                   kept={keptLines.length}
-                  partial={history.kind === 'shown' && history.partial}
                   canEarlier={canLoadEarlier}
                   onLoadMore={() => reader?.loadMore()}
                   onRetryHistory={() => void (history.kind === 'shown' ? loadEarlier() : loadHistory())}
@@ -366,7 +377,6 @@ type HeaderProps = {
   agent: boolean;
   lines: number;
   kept: number;
-  partial: boolean;
   canEarlier: boolean;
   onLoadMore: () => void;
   onRetryHistory: () => void;
@@ -374,7 +384,7 @@ type HeaderProps = {
   onBackToLive: () => void;
 };
 
-function ListHeader({ header, agent, lines, kept, partial, canEarlier, onLoadMore, onRetryHistory, onLoadEarlier, onBackToLive }: HeaderProps) {
+function ListHeader({ header, agent, lines, kept, canEarlier, onLoadMore, onRetryHistory, onLoadEarlier, onBackToLive }: HeaderProps) {
   const muted = [styles.muted, { textAlign: 'center' as const }];
   const link = [styles.muted, { color: colors.accent, textAlign: 'center' as const }];
   switch (header) {
@@ -401,7 +411,7 @@ function ListHeader({ header, agent, lines, kept, partial, canEarlier, onLoadMor
               : header === 'history-none'
                 ? agent
                   ? 'No older agent history · '
-                  : 'No older output · '
+                  : 'No older history · '
                 : "Couldn't load history · "}
             <Text style={{ color: colors.accent }}>{header === 'load-history' ? 'Load agent history' : 'Retry'}</Text>
           </Text>
@@ -441,6 +451,8 @@ function ListHeader({ header, agent, lines, kept, partial, canEarlier, onLoadMor
       return <Text style={muted}>{agent ? 'Loading agent history…' : 'Loading history…'}</Text>;
     case 'history-earlier':
       return <Text style={muted}>Loading earlier history…</Text>;
+    case 'history-end':
+      return <Text style={muted}>Older output is beyond the readable history cap</Text>;
     case 'history-shown': {
       const label = agent ? 'Agent history' : 'History';
       return canEarlier ? (
@@ -453,7 +465,7 @@ function ListHeader({ header, agent, lines, kept, partial, canEarlier, onLoadMor
       ) : (
         <Pressable testID="history-back" onPress={onBackToLive}>
           <Text style={muted} numberOfLines={1}>
-            {partial ? `${label}, partial (plain text) · ` : `${label} (plain text) · `}
+            {`${label} (plain text) · `}
             <Text style={{ color: colors.accent }}>Back to live</Text>
           </Text>
         </Pressable>

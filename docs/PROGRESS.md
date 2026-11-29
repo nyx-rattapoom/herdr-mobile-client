@@ -513,7 +513,9 @@ through, and "Load agent history" dead-ended in a retry that could only fail aga
   timeouts and dropped connections get neutral wording ("Older output is temporarily unreadable · Retry")
   instead of a false screen-ownership claim, and the claim clears on its own once a recent read succeeds
   again. A paged "Load earlier" that is refused or fails no longer wipes the history page in view: the page
-  stays up with its scroll place, the header explains the block, and Retry re-runs the paged read.
+  stays up with its scroll place, the header explains the block, and Retry re-runs the paged read. When a
+  paged re-read at the app's read cap brings nothing older, the page stays and the header says "Older output
+  is beyond the readable history cap" instead of offering a "Load earlier" press that cannot act.
 
 Verification: unit tests in `paneReader.test.ts` (visible fallback and recovery of the poll, visible fallback
 of history reads, paged windows 1 000 → 4 000 → 10 000, error propagation when both reads fail) and

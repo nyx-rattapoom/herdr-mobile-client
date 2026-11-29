@@ -51,6 +51,9 @@ describe('scrollbackHeader', () => {
       'history-earlier',
     );
     expect(scrollbackHeader(out(false), true, { kind: 'shown', lines: [], partial: true })).toBe('history-shown');
+    expect(scrollbackHeader(out(false), true, { kind: 'shown', lines: [], partial: false, end: true })).toBe(
+      'history-end',
+    );
   });
 
   it('says why paging earlier is blocked while the page stays up', () => {
@@ -127,10 +130,14 @@ describe('PaneView history', () => {
 
   it('pages earlier through server-side history and holds the reading place', async () => {
     const wide = Array.from({ length: 20 }, (_, i) => `h${i}`).join('\n');
+    const wider = Array.from({ length: 26 }, (_, i) => `w${i}`).join('\n');
     const query = jest.fn(async (_m: string, p: Record<string, unknown>) => {
       if (p.format === 'text') {
         if (p.source === 'visible') return { read: { text: screen } };
-        return { read: { text: (p.lines as number) > HISTORY_LINES ? wide : history, truncated: true } };
+        let text = history;
+        if ((p.lines as number) > HISTORY_LINES) text = wide;
+        if ((p.lines as number) > 4_000) text = wider;
+        return { read: { text, truncated: true } };
       }
       return { read: { text: screen, truncated: false } };
     });
@@ -150,10 +157,73 @@ describe('PaneView history', () => {
     act(() => list().onContentSizeChange(0, 20 * h + 500));
     expect(offset).toHaveBeenCalledWith({ offset: (20 - 12) * h, animated: false });
     await press(r!, 'load-earlier');
-    expect(data(r!)).toHaveLength(20);
+    expect(data(r!)).toHaveLength(26);
     expect(texts(r!)).toContain('Agent history, partial (plain text) · Load earlier');
     act(() => r!.unmount());
     offset.mockRestore();
+  });
+
+  it('does not scroll to a stale place after leaving the history page', async () => {
+    const wide = Array.from({ length: 20 }, (_, i) => `h${i}`).join('\n');
+    const query = jest.fn(async (_m: string, p: Record<string, unknown>) => {
+      if (p.format === 'text') {
+        if (p.source === 'visible') return { read: { text: screen } };
+        return { read: { text: (p.lines as number) > HISTORY_LINES ? wide : history, truncated: true } };
+      }
+      return { read: { text: screen, truncated: false } };
+    });
+    const live = { query } as unknown as LiveSession;
+    const offset = jest.spyOn(FlatList.prototype, 'scrollToOffset').mockImplementation(() => {});
+    const toEnd = jest.spyOn(FlatList.prototype, 'scrollToEnd').mockImplementation(() => {});
+    let r: ReactTestRenderer | undefined;
+    await act(async () => {
+      r = create(
+        <PaneView
+          live={live}
+          paneId="w1:p1"
+          agent="claude"
+          footer={(poke) => <Pressable testID="send" onPress={poke} />}
+        />,
+      );
+    });
+    const list = () => r!.root.findByProps({ testID: 'pane-output' }).props;
+    const h = cellMetrics(12).h;
+    await press(r!, 'load-history');
+    await press(r!, 'load-earlier');
+    expect(data(r!)).toHaveLength(20);
+    await press(r!, 'send');
+    expect(data(r!)).toHaveLength(3);
+    offset.mockClear();
+    toEnd.mockClear();
+    act(() => list().onContentSizeChange(0, 20 * h + 500));
+    expect(toEnd).toHaveBeenCalled();
+    expect(offset).not.toHaveBeenCalled();
+    act(() => r!.unmount());
+    offset.mockRestore();
+    toEnd.mockRestore();
+  });
+
+  it('ends the page honestly when a paged re-read brings nothing older', async () => {
+    const long = Array.from({ length: 12 }, (_, i) => `h${i}${'x'.repeat(90_000)}`).join('\n');
+    const query = jest.fn(async (_m: string, p: Record<string, unknown>) => {
+      if (p.format === 'text') return { read: { text: long, truncated: true } };
+      return { read: { text: screen, truncated: false } };
+    });
+    const live = { query } as unknown as LiveSession;
+    let r: ReactTestRenderer | undefined;
+    await act(async () => {
+      r = create(<PaneView live={live} paneId="w1:p1" agent="claude" />);
+    });
+    await press(r!, 'load-history');
+    const rows = data(r!).length;
+    expect(rows).toBeGreaterThan(3);
+    expect(texts(r!)).toContain('Agent history, partial (plain text) · Load earlier');
+    await press(r!, 'load-earlier');
+    expect(data(r!).length).toBe(rows);
+    expect(texts(r!)).toContain('Older output is beyond the readable history cap');
+    expect(r!.root.findAll((n) => (n.props as { testID?: string }).testID === 'load-earlier')).toHaveLength(0);
+    expect(texts(r!)).toContain('↓ Back to live');
+    act(() => r!.unmount());
   });
 
   it('answers a refused history read with the screen and an honest header', async () => {
@@ -415,6 +485,7 @@ describe('PaneView history', () => {
   it('uses neutral history copy on panes without an agent', async () => {
     const pending: ((v: unknown) => void)[] = [];
     const earlier = Array.from({ length: 12 }, (_, i) => `h${i}`).join('\n');
+    const fuller = Array.from({ length: 16 }, (_, i) => `f${i}`).join('\n');
     const query = jest.fn(async (_m: string, p: Record<string, unknown>) => {
       if (p.source === 'recent' && p.format === 'ansi') throw new Error('pane.read timed out after 25000 ms');
       if (p.format === 'text') return new Promise((res) => pending.push(res));
@@ -432,7 +503,7 @@ describe('PaneView history', () => {
     await act(async () => {
       for (let i = 0; i < 10; i++) await Promise.resolve();
     });
-    expect(texts(r!)).toContain('No older output · Retry');
+    expect(texts(r!)).toContain('No older history · Retry');
     expect(texts(r!).some((t) => t.toLowerCase().includes('agent'))).toBe(false);
     await press(r!, 'load-history');
     expect(texts(r!)).toContain('Loading history…');
@@ -443,7 +514,7 @@ describe('PaneView history', () => {
     expect(texts(r!)).toContain('History, partial (plain text) · Load earlier');
     expect(texts(r!).some((t) => t.toLowerCase().includes('agent'))).toBe(false);
     await press(r!, 'load-earlier');
-    pending.shift()!({ read: { text: earlier, truncated: false } });
+    pending.shift()!({ read: { text: fuller, truncated: false } });
     await act(async () => {
       for (let i = 0; i < 10; i++) await Promise.resolve();
     });
