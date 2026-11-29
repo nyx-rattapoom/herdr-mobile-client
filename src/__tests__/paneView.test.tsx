@@ -151,7 +151,7 @@ describe('PaneView history', () => {
     expect(offset).toHaveBeenCalledWith({ offset: (20 - 12) * h, animated: false });
     await press(r!, 'load-earlier');
     expect(data(r!)).toHaveLength(20);
-    expect(texts(r!)).toContain('Agent history, partial (plain text) · Back to live');
+    expect(texts(r!)).toContain('Agent history, partial (plain text) · Load earlier');
     act(() => r!.unmount());
     offset.mockRestore();
   });
@@ -266,6 +266,66 @@ describe('PaneView history', () => {
     expect(reads[reads.length - 1]).toBe(MAX_LINES);
     expect(data(r!)).toHaveLength(12);
     expect(texts(r!)).toContain('Older output is temporarily unreadable · Retry');
+    act(() => r!.unmount());
+  });
+
+  it('still offers Load earlier after refused retries burn the paging window', async () => {
+    const wide = Array.from({ length: 20 }, (_, i) => `h${i}`).join('\n');
+    let awake = false;
+    const query = jest.fn(async (_m: string, p: Record<string, unknown>) => {
+      if (p.source === 'recent' && awake)
+        throw new Error('alternate-screen history can only be captured by scrolling while idle');
+      if (p.format === 'text') return { read: { text: (p.lines as number) > HISTORY_LINES ? wide : history, truncated: true } };
+      return { read: { text: screen, truncated: false } };
+    });
+    const live = { query } as unknown as LiveSession;
+    let r: ReactTestRenderer | undefined;
+    await act(async () => {
+      r = create(<PaneView live={live} paneId="w1:p1" agent="claude" />);
+    });
+    await press(r!, 'load-history');
+    expect(data(r!)).toHaveLength(12);
+    awake = true;
+    await press(r!, 'load-earlier');
+    expect(texts(r!)).toContain("Older output is unreadable while the pane's app owns the screen · Retry");
+    await press(r!, 'load-history');
+    expect(texts(r!)).toContain("Older output is unreadable while the pane's app owns the screen · Retry");
+    awake = false;
+    await act(async () => {
+      jest.advanceTimersByTime(1000);
+    });
+    expect(texts(r!)).toContain('Agent history, partial (plain text) · Load earlier');
+    expect(texts(r!)).not.toContain('Agent history, partial (plain text) · Back to live');
+    await press(r!, 'load-earlier');
+    expect(data(r!)).toHaveLength(20);
+    act(() => r!.unmount());
+  });
+
+  it('does not resurrect the history page when the reader goes back to live mid-read', async () => {
+    const wide = Array.from({ length: 20 }, (_, i) => `h${i}`).join('\n');
+    let release: (v: unknown) => void = () => {};
+    const query = jest.fn(async (_m: string, p: Record<string, unknown>) => {
+      if (p.format === 'text' && (p.lines as number) > HISTORY_LINES) return new Promise((res) => (release = res));
+      if (p.format === 'text') return { read: { text: history, truncated: true } };
+      return { read: { text: screen, truncated: false } };
+    });
+    const live = { query } as unknown as LiveSession;
+    let r: ReactTestRenderer | undefined;
+    await act(async () => {
+      r = create(<PaneView live={live} paneId="w1:p1" agent="claude" />);
+    });
+    await press(r!, 'load-history');
+    expect(data(r!)).toHaveLength(12);
+    await press(r!, 'load-earlier');
+    expect(texts(r!)).toContain('Loading earlier history…');
+    await press(r!, 'jump-bottom');
+    expect(data(r!)).toHaveLength(3);
+    await act(async () => {
+      release({ read: { text: wide, truncated: true } });
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+    });
+    expect(data(r!)).toHaveLength(3);
+    expect(texts(r!).some((t) => t.includes('Agent history'))).toBe(false);
     act(() => r!.unmount());
   });
 
@@ -388,6 +448,23 @@ describe('PaneView history', () => {
       for (let i = 0; i < 10; i++) await Promise.resolve();
     });
     expect(texts(r!)).toContain('History (plain text) · Back to live');
+    expect(texts(r!).some((t) => t.toLowerCase().includes('agent'))).toBe(false);
+    act(() => r!.unmount());
+  });
+
+  it('uses neutral busy copy on panes without an agent', async () => {
+    const query = jest.fn(async (_m: string, p: Record<string, unknown>) => {
+      if (p.source === 'recent') throw new Error('alternate-screen history can only be captured by scrolling while idle');
+      return { read: { text: screen, truncated: false } };
+    });
+    const live = { query } as unknown as LiveSession;
+    let r: ReactTestRenderer | undefined;
+    await act(async () => {
+      r = create(<PaneView live={live} paneId="w1:p1" agentStatus="working" />);
+    });
+    expect(texts(r!)).toContain("Older output is unreadable while the pane's app owns the screen · Retry");
+    await press(r!, 'load-history');
+    expect(r!.root.findByProps({ testID: 'history-busy' }).props.children).toBe('History loads when the pane is idle');
     expect(texts(r!).some((t) => t.toLowerCase().includes('agent'))).toBe(false);
     act(() => r!.unmount());
   });

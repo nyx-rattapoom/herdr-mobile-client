@@ -15,7 +15,7 @@ import { dropWrappedLinks, layoutLine, type GridLine } from '../live/grid';
 import { usePaneOutput } from '../live/hooks';
 import type { LiveSession } from '../live/LiveSession';
 import { EMPTY_KEPT, keepScrolledOff, shownRows, type Kept } from '../live/scrollback';
-import { MAX_LINES, type PaneOutput } from '../live/PaneReader';
+import { type PaneOutput } from '../live/PaneReader';
 import { TERM_BG, TERM_FG, TermRow, useCellMetrics } from './TermView';
 import { ErrorBox, colors, styles } from './ui';
 
@@ -189,17 +189,23 @@ export function PaneView({ live, paneId, agent, agentStatus, footer, overlay }: 
     try {
       const { text, truncated, source, refused } = await reader.loadHistory();
       const rows = parseOutput(text);
-      if (source === 'visible') return setHistory(refused ? { kind: 'screen' } : { kind: 'unreadable' });
-      if (contentRows(rows) <= contentRows(parsedNow.current)) return setHistory({ kind: 'none' });
+      if (source === 'visible')
+        return setHistory((h) => (h.kind === 'loading' ? (refused ? { kind: 'screen' } : { kind: 'unreadable' }) : h));
+      if (contentRows(rows) <= contentRows(parsedNow.current))
+        return setHistory((h) => (h.kind === 'loading' ? { kind: 'none' } : h));
       restore.current = null;
       setFollow(true);
-      setHistory({ kind: 'shown', lines: rows.map((l) => layoutLine(l, TERM_FG, TERM_BG)), partial: truncated });
+      setHistory((h) =>
+        h.kind === 'loading'
+          ? { kind: 'shown', lines: rows.map((l) => layoutLine(l, TERM_FG, TERM_BG)), partial: truncated }
+          : h,
+      );
     } catch (e) {
-      setHistory({ kind: 'failed', message: (e as Error)?.message ?? String(e) });
+      setHistory((h) => (h.kind === 'loading' ? { kind: 'failed', message: (e as Error)?.message ?? String(e) } : h));
     }
   };
 
-  const canLoadEarlier = history.kind === 'shown' && history.partial && !!reader && reader.historyWindow < MAX_LINES;
+  const canLoadEarlier = history.kind === 'shown' && history.partial;
   const loadEarlier = async () => {
     if (history.kind !== 'shown' || history.loadingEarlier || !history.partial) return;
     const prevCount = history.lines.length;
@@ -208,21 +214,28 @@ export function PaneView({ live, paneId, agent, agentStatus, footer, overlay }: 
       const { text, truncated, source, refused } = await reader.loadEarlier();
       const rows = parseOutput(text);
       if (source === 'visible') {
-        return setHistory({
-          kind: 'shown',
-          lines: history.lines,
-          partial: history.partial,
-          blocked: refused ? 'screen' : 'unreadable',
-        });
+        return setHistory((h) =>
+          h.kind === 'shown' && h.loadingEarlier
+            ? { kind: 'shown', lines: h.lines, partial: h.partial, blocked: refused ? 'screen' : 'unreadable' }
+            : h,
+        );
       }
-      if (contentRows(rows) <= contentRows(parsedNow.current)) return setHistory({ kind: 'none' });
+      if (contentRows(rows) <= contentRows(parsedNow.current))
+        return setHistory((h) => (h.kind === 'shown' && h.loadingEarlier ? { kind: 'none' } : h));
       const next = rows.map((l) => layoutLine(l, TERM_FG, TERM_BG));
-      // Older lines are prepended above the rows in view; hold the reader's
-      // place through the data swap the same way kept-row growth does.
-      restore.current = offsetY.current + Math.max(0, next.length - prevCount) * metrics.h;
-      setHistory({ kind: 'shown', lines: next, partial: truncated });
+      setHistory((h) => {
+        if (h.kind !== 'shown' || !h.loadingEarlier) return h;
+        // Older lines are prepended above the rows in view; hold the reader's
+        // place through the data swap the same way kept-row growth does.
+        restore.current = offsetY.current + Math.max(0, next.length - prevCount) * metrics.h;
+        return { kind: 'shown', lines: next, partial: truncated };
+      });
     } catch {
-      setHistory({ kind: 'shown', lines: history.lines, partial: history.partial, blocked: 'unreadable' });
+      setHistory((h) =>
+        h.kind === 'shown' && h.loadingEarlier
+          ? { kind: 'shown', lines: h.lines, partial: h.partial, blocked: 'unreadable' }
+          : h,
+      );
     }
   };
 
@@ -412,12 +425,18 @@ function ListHeader({ header, agent, lines, kept, partial, canEarlier, onLoadMor
           </Text>
         </Pressable>
       );
-    case 'history-busy':
-      return (
-        <Text testID="history-busy" style={muted} numberOfLines={1}>
-          {kept > 0 ? 'Earlier output loads when the agent is idle' : 'Agent history loads when the agent is idle'}
-        </Text>
-      );
+  case 'history-busy':
+    return (
+      <Text testID="history-busy" style={muted} numberOfLines={1}>
+        {kept > 0
+          ? agent
+            ? 'Earlier output loads when the agent is idle'
+            : 'Earlier output loads when the pane is idle'
+          : agent
+            ? 'Agent history loads when the agent is idle'
+            : 'History loads when the pane is idle'}
+      </Text>
+    );
     case 'history-loading':
       return <Text style={muted}>{agent ? 'Loading agent history…' : 'Loading history…'}</Text>;
     case 'history-earlier':
