@@ -150,6 +150,7 @@ export function PaneView({ live, paneId, agent, agentStatus, footer, overlay }: 
     [metrics.h],
   );
   const restore = useRef(saved && !saved.follow ? saved.y : null);
+  const restoreOwner = useRef<'mount' | 'page'>('mount');
 
   const viewport = useRef(0);
   const offsetY = useRef(0);
@@ -170,7 +171,7 @@ export function PaneView({ live, paneId, agent, agentStatus, footer, overlay }: 
   }, [kept.dropped]);
   useEffect(() => {
     const t = setTimeout(() => {
-      if (restore.current === null) return;
+      if (restore.current === null || restoreOwner.current !== 'mount') return;
       list.current?.scrollToOffset({ offset: restore.current, animated: false });
       restore.current = null;
     }, 3000);
@@ -195,16 +196,18 @@ export function PaneView({ live, paneId, agent, agentStatus, footer, overlay }: 
       if (source === 'visible')
         return setHistory((h) => (h.kind === 'loading' ? (refused ? { kind: 'screen' } : { kind: 'unreadable' }) : h));
       if (contentRows(rows) <= contentRows(parsedNow.current)) {
-        restore.current = null;
-        return setHistory((h) => (h.kind === 'loading' ? { kind: 'none' } : h));
+        return setHistory((h) => {
+          if (h.kind !== 'loading') return h;
+          restore.current = null;
+          return { kind: 'none' };
+        });
       }
-      restore.current = null;
-      setFollow(true);
-      setHistory((h) =>
-        h.kind === 'loading'
-          ? { kind: 'shown', lines: rows.map((l) => layoutLine(l, TERM_FG, TERM_BG)), partial: truncated }
-          : h,
-      );
+      setHistory((h) => {
+        if (h.kind !== 'loading') return h;
+        restore.current = null;
+        setFollow(true);
+        return { kind: 'shown', lines: rows.map((l) => layoutLine(l, TERM_FG, TERM_BG)), partial: truncated };
+      });
     } catch (e) {
       setHistory((h) => (h.kind === 'loading' ? { kind: 'failed', message: (e as Error)?.message ?? String(e) } : h));
     }
@@ -226,8 +229,11 @@ export function PaneView({ live, paneId, agent, agentStatus, footer, overlay }: 
         );
       }
       if (contentRows(rows) <= contentRows(parsedNow.current)) {
-        restore.current = null;
-        return setHistory((h) => (h.kind === 'shown' && h.loadingEarlier ? { kind: 'none' } : h));
+        return setHistory((h) => {
+          if (h.kind !== 'shown' || !h.loadingEarlier) return h;
+          restore.current = null;
+          return { kind: 'none' };
+        });
       }
       const next = rows.map((l) => layoutLine(l, TERM_FG, TERM_BG));
       setHistory((h) => {
@@ -238,6 +244,7 @@ export function PaneView({ live, paneId, agent, agentStatus, footer, overlay }: 
         }
         // Older lines are prepended above the rows in view; hold the reader's
         // place through the data swap the same way kept-row growth does.
+        restoreOwner.current = 'page';
         restore.current = offsetY.current + (next.length - prevCount) * metrics.h;
         return { kind: 'shown', lines: next, partial: truncated };
       });

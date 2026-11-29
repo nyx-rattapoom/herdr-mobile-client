@@ -163,6 +163,44 @@ describe('PaneView history', () => {
     offset.mockRestore();
   });
 
+  it('keeps the mount timeout from consuming a paging restore', async () => {
+    const pending: ((v: unknown) => void)[] = [];
+    const query = jest.fn(async (_m: string, p: Record<string, unknown>) => {
+      if (p.format !== 'text') return { read: { text: screen, truncated: false } };
+      return new Promise((res) => pending.push(res));
+    });
+    const live = { query } as unknown as LiveSession;
+    const offset = jest.spyOn(FlatList.prototype, 'scrollToOffset').mockImplementation(() => {});
+    let r: ReactTestRenderer | undefined;
+    await act(async () => {
+      r = create(<PaneView live={live} paneId="w1:p1" agent="claude" />);
+    });
+    const list = () => r!.root.findByProps({ testID: 'pane-output' }).props;
+    const h = cellMetrics(12).h;
+    const earlier = Array.from({ length: 20 }, (_, i) => `w${i}`).join('\n');
+    await press(r!, 'load-history');
+    pending.shift()!({ read: { text: history, truncated: true } });
+    await act(async () => {
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+    });
+    expect(data(r!)).toHaveLength(12);
+    await press(r!, 'load-earlier');
+    pending.shift()!({ read: { text: earlier, truncated: true } });
+    await act(async () => {
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+    });
+    expect(data(r!)).toHaveLength(20);
+    offset.mockClear();
+    await act(async () => {
+      jest.advanceTimersByTime(3000);
+    });
+    expect(offset).not.toHaveBeenCalled();
+    act(() => list().onContentSizeChange(0, 20 * h));
+    expect(offset).toHaveBeenCalledWith({ offset: (20 - 12) * h, animated: false });
+    act(() => r!.unmount());
+    offset.mockRestore();
+  });
+
   it('does not scroll to a stale place after leaving the history page', async () => {
     const wide = Array.from({ length: 20 }, (_, i) => `h${i}`).join('\n');
     const query = jest.fn(async (_m: string, p: Record<string, unknown>) => {
@@ -607,6 +645,44 @@ describe('PaneView history', () => {
     expect(data(r!)).toHaveLength(3);
     expect(texts(r!).some((t) => t.includes('Back to live'))).toBe(false);
     act(() => r!.unmount());
+  });
+
+  it("doesn't re-arm follow when a stale load settles after the user left", async () => {
+    const pending: ((v: unknown) => void)[] = [];
+    const query = jest.fn(async (_m: string, p: Record<string, unknown>) => {
+      if (p.format !== 'text') return { read: { text: screen, truncated: false } };
+      return new Promise((res) => pending.push(res));
+    });
+    const live = { query } as unknown as LiveSession;
+    const end = jest.spyOn(FlatList.prototype, 'scrollToEnd').mockImplementation(() => {});
+    let r: ReactTestRenderer | undefined;
+    await act(async () => {
+      r = create(<PaneView live={live} paneId="w1:p1" agent="claude" />);
+    });
+    const list = () => r!.root.findByProps({ testID: 'pane-output' }).props;
+    const up = () => {
+      act(() => list().onScrollBeginDrag());
+      act(() =>
+        list().onScroll({
+          nativeEvent: { contentOffset: { y: 0 }, contentSize: { height: 1000 }, layoutMeasurement: { height: 500 } },
+        }),
+      );
+      act(() => list().onScrollEndDrag());
+    };
+    up();
+    await press(r!, 'load-history');
+    await press(r!, 'jump-bottom');
+    end.mockClear();
+    up();
+    pending.shift()!({ read: { text: history, truncated: false } });
+    await act(async () => {
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+    });
+    expect(data(r!)).toHaveLength(3);
+    act(() => list().onContentSizeChange(0, 1000));
+    expect(end).not.toHaveBeenCalled();
+    act(() => r!.unmount());
+    end.mockRestore();
   });
 
   it('reports a failed read and offers a retry', async () => {
