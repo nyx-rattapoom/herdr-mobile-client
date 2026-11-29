@@ -150,16 +150,12 @@ describe('PaneReader', () => {
     r.start();
     await tick();
     expect(await r.loadHistory()).toEqual({ text: 'h', truncated: true, source: 'recent' });
-    expect(r.historyWindow).toBe(HISTORY_LINES);
     await tick();
     expect(await r.loadEarlier()).toEqual({ text: 'h', truncated: true, source: 'recent' });
-    expect(r.historyWindow).toBe(HISTORY_LINES * 4);
     await tick();
     expect(await r.loadEarlier()).toEqual({ text: 'h', truncated: true, source: 'recent' });
-    expect(r.historyWindow).toBe(MAX_LINES);
     await tick();
     expect(await r.loadEarlier()).toEqual({ text: 'h', truncated: true, source: 'recent' });
-    expect(r.historyWindow).toBe(MAX_LINES);
     expect(windows).toEqual([HISTORY_LINES, HISTORY_LINES * 4, MAX_LINES, MAX_LINES]);
     r.stop();
   });

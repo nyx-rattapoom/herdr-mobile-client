@@ -549,12 +549,90 @@ describe('PaneView history', () => {
     act(() => r.unmount());
   });
 
+  it('stays on live when the user leaves while a history load is pending', async () => {
+    const pending: ((v: unknown) => void)[] = [];
+    const query = jest.fn(async (_m: string, p: Record<string, unknown>) => {
+      if (p.format !== 'text') return { read: { text: screen, truncated: false } };
+      return new Promise((res) => pending.push(res));
+    });
+    const live = { query } as unknown as LiveSession;
+    let r: ReactTestRenderer | undefined;
+    await act(async () => {
+      r = create(<PaneView live={live} paneId="w1:p1" agent="claude" />);
+    });
+    const list = () => r!.root.findByProps({ testID: 'pane-output' }).props;
+    await press(r!, 'load-history');
+    expect(texts(r!)).toContain('Loading agent history…');
+    expect(data(r!)).toHaveLength(3);
+    act(() => list().onScrollBeginDrag());
+    act(() =>
+      list().onScroll({
+        nativeEvent: { contentOffset: { y: 0 }, contentSize: { height: 1000 }, layoutMeasurement: { height: 500 } },
+      }),
+    );
+    act(() => list().onScrollEndDrag());
+    await press(r!, 'jump-bottom');
+    expect(data(r!)).toHaveLength(3);
+    pending.shift()!({ read: { text: history, truncated: false } });
+    await act(async () => {
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+    });
+    expect(data(r!)).toHaveLength(3);
+    expect(texts(r!).some((t) => t.includes('Back to live'))).toBe(false);
+    act(() => r!.unmount());
+  });
+
+  it('stays on live when input is sent while a history load is pending', async () => {
+    const pending: ((v: unknown) => void)[] = [];
+    const query = jest.fn(async (_m: string, p: Record<string, unknown>) => {
+      if (p.format !== 'text') return { read: { text: screen, truncated: false } };
+      return new Promise((res) => pending.push(res));
+    });
+    const live = { query } as unknown as LiveSession;
+    let r: ReactTestRenderer | undefined;
+    await act(async () => {
+      r = create(
+        <PaneView live={live} paneId="w1:p1" agent="claude" footer={(poke) => <Pressable testID="send" onPress={poke} />} />,
+      );
+    });
+    await press(r!, 'load-history');
+    expect(texts(r!)).toContain('Loading agent history…');
+    expect(data(r!)).toHaveLength(3);
+    await press(r!, 'send');
+    expect(data(r!)).toHaveLength(3);
+    pending.shift()!({ read: { text: history, truncated: false } });
+    await act(async () => {
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+    });
+    expect(data(r!)).toHaveLength(3);
+    expect(texts(r!).some((t) => t.includes('Back to live'))).toBe(false);
+    act(() => r!.unmount());
+  });
+
   it('reports a failed read and offers a retry', async () => {
     const r = await render(new Error('pane.read timed out after 25000 ms'));
     await press(r, 'load-history');
     expect(texts(r)).toContain("Couldn't load history · Retry");
     expect(texts(r).some((t) => t.includes('timed out after 25000 ms'))).toBe(true);
     act(() => r.unmount());
+  });
+
+  it('reports a failed read on a pane without an agent in neutral words', async () => {
+    const query = jest.fn(async (_m: string, p: Record<string, unknown>) => {
+      if (p.format === 'text' || (p.source === 'recent' && p.format === 'ansi'))
+        throw new Error('pane.read timed out after 25000 ms');
+      return { read: { text: screen, truncated: false } };
+    });
+    const live = { query } as unknown as LiveSession;
+    let r: ReactTestRenderer | undefined;
+    await act(async () => {
+      r = create(<PaneView live={live} paneId="w1:p1" />);
+    });
+    expect(texts(r!)).toContain('Older output is temporarily unreadable · Retry');
+    await press(r!, 'load-history');
+    expect(texts(r!).some((t) => t.includes("Couldn't load history: pane.read timed out"))).toBe(true);
+    expect(texts(r!).some((t) => t.toLowerCase().includes('agent'))).toBe(false);
+    act(() => r!.unmount());
   });
 
   it('says so when the read brings nothing older than the screen', async () => {

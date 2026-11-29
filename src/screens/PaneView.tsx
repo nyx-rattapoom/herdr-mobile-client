@@ -256,11 +256,11 @@ export function PaneView({ live, paneId, agent, agentStatus, footer, overlay }: 
     flinging.current = false;
     following.current = true;
     setFollow(true);
-    if (history.kind === 'shown') setHistory({ kind: 'idle' });
-    else list.current?.scrollToEnd({ animated: true });
+    if (history.kind === 'shown' || history.kind === 'loading') setHistory({ kind: 'idle' });
+    if (history.kind !== 'shown') list.current?.scrollToEnd({ animated: true });
   };
   const poke = () => {
-    if (history.kind === 'shown') {
+    if (history.kind === 'shown' || history.kind === 'loading') {
       restore.current = null;
       setFollow(true);
       setHistory({ kind: 'idle' });
@@ -298,7 +298,9 @@ export function PaneView({ live, paneId, agent, agentStatus, footer, overlay }: 
     <View style={{ flex: 1 }} testID="pane">
       {error || history.kind === 'failed' ? (
         <View style={{ paddingHorizontal: 16 }}>
-          <ErrorBox message={error ?? `Couldn't load agent history: ${history.kind === 'failed' ? history.message : ''}`} />
+          <ErrorBox
+            message={error ?? `${agent ? "Couldn't load agent history" : "Couldn't load history"}: ${history.kind === 'failed' ? history.message : ''}`}
+          />
         </View>
       ) : null}
       {probe}

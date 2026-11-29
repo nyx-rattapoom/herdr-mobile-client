@@ -102,10 +102,6 @@ export class PaneReader {
     return this.loadHistory();
   }
 
-  get historyWindow(): number {
-    return this.historyLines;
-  }
-
   pokeNow(): void {
     if (!this.running) return;
     if (this.timer) clearTimeout(this.timer);
