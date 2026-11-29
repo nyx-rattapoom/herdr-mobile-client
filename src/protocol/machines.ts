@@ -189,9 +189,7 @@ export function mergeMachineViews(machines: MachineProfile[], status: MachineSta
           status: s.status,
           error: s.error,
         }
-      : p.enabled === false
-        ? { ...p, status: 'disabled', error: null }
-        : { ...p, status: 'unknown', error: 'No fresh check yet; recheck to see its state.' };
+      : { ...p, status: null, error: null };
     views.push(machineView(entry));
     seen.add(p.id || p.label);
     if (s) {
@@ -224,6 +222,8 @@ export function mergeMachineViews(machines: MachineProfile[], status: MachineSta
  * key problem ("remote platform detection failed: Host key verification
  * failed.") is host key, not network.
  */
+const NO_FRESH_CHECK = 'No fresh check yet; recheck to see its state.';
+
 export function machineView(entry: MachineStatusEntry): MachineView {
   const id = entry.id ?? '';
   const label = entry.label ?? entry.id ?? '';
@@ -244,7 +244,10 @@ export function machineView(entry: MachineStatusEntry): MachineView {
   }
 
   const error = entry.error?.trim() || null;
-  if (!error && (!entry.status || entry.status === 'reachable')) {
+  if (!error && !entry.status) {
+    return { ...base, state: 'attention', pill: 'Attention', action: NO_FRESH_CHECK, canEnable: false, error: NO_FRESH_CHECK };
+  }
+  if (!error && entry.status === 'reachable') {
     return { ...base, state: 'reachable', pill: 'Reachable', action: 'Ready. Its sessions and agents appear in the machine switcher.', canEnable: false };
   }
 

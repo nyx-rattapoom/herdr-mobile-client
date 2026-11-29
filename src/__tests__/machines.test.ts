@@ -1,5 +1,5 @@
 import { execFileSync } from 'child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -45,11 +45,32 @@ describe('machine commands', () => {
     }
   });
 
-  it('reuse the session-command binary discovery order', () => {
-    const c = body(machinePanelCommand('~/tools/herdr'));
-    const order = ['"$HOME"/tools/herdr', 'command -v herdr 2>/dev/null', '"$SHELL" -lc', '$HOME/.local/bin/herdr'].map((s) => c.indexOf(s));
-    expect(order.every((i) => i >= 0)).toBe(true);
-    expect([...order].sort((a, b) => a - b)).toEqual(order);
+  it('picks the herdr binary with the session discovery order', () => {
+    const cfg = mkdtempSync(join(tmpdir(), 'herdr-cfg-'));
+    const onPath = mkdtempSync(join(tmpdir(), 'herdr-pth-'));
+    const viaLogin = mkdtempSync(join(tmpdir(), 'herdr-lgn-'));
+    const sh = mkdtempSync(join(tmpdir(), 'herdr-sh-'));
+    const home = mkdtempSync(join(tmpdir(), 'herdr-hom-'));
+    const stub = (dir: string) => writeFileSync(join(dir, 'herdr'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    const picked = (cmd: string, env: NodeJS.ProcessEnv): string | null => {
+      const out = execFileSync('/bin/sh', ['-c', body(cmd)], { env, stdio: 'pipe' }).toString();
+      return parseMachinePanel(out).herdrBin;
+    };
+    try {
+      stub(cfg);
+      stub(onPath);
+      stub(viaLogin);
+      mkdirSync(join(home, '.local/bin'), { recursive: true });
+      stub(join(home, '.local/bin'));
+      writeFileSync(join(sh, 'sh'), `#!/bin/sh\necho ${join(viaLogin, 'herdr')}\n`, { mode: 0o755 });
+      const env = (path: string, shell: string) => ({ ...process.env, PATH: path, HOME: home, SHELL: shell });
+      expect(picked(machinePanelCommand(join(cfg, 'herdr')), env(`${onPath}:/usr/bin:/bin`, join(sh, 'sh')))).toBe(join(cfg, 'herdr'));
+      expect(picked(machinePanelCommand(), env(`${onPath}:/usr/bin:/bin`, join(sh, 'sh')))).toBe(join(onPath, 'herdr'));
+      expect(picked(machinePanelCommand(), env('/usr/bin:/bin', join(sh, 'sh')))).toBe(join(viaLogin, 'herdr'));
+      expect(picked(machinePanelCommand(), env('/usr/bin:/bin', ''))).toBe(join(home, '.local/bin/herdr'));
+    } finally {
+      for (const d of [cfg, onPath, viaLogin, sh, home]) rmSync(d, { recursive: true, force: true });
+    }
   });
 
   it('run list and status noninteractively with --json', () => {
@@ -203,6 +224,12 @@ describe('mergeMachineViews', () => {
     expect(views[0].error).toMatch(/recheck/i);
   });
 
+  it('shows an identity-only fresh check as unknown, not reachable', () => {
+    const views = mergeMachineViews([profile({ id: 'a' })], [{ id: 'a', status: null, error: null }]);
+    expect(views[0].state).toBe('attention');
+    expect(views[0].error).toMatch(/recheck/i);
+  });
+
   it('still shows a catalog-disabled machine the check skipped', () => {
     const views = mergeMachineViews([profile({ id: 'a', enabled: false })], []);
     expect(views[0].state).toBe('disabled');
@@ -277,7 +304,8 @@ describe('machineView mapping', () => {
     expect(machineView(entry({ status: 'install or update', error: null })).state).toBe('server');
     expect(machineView(entry({ status: 'not ready', error: null })).state).toBe('attention');
     expect(machineView(entry({ status: 'reachable' })).state).toBe('reachable');
-    expect(machineView(entry({ status: null })).state).toBe('reachable');
+    expect(machineView(entry({ status: null })).state).toBe('attention');
+    expect(machineView(entry({ status: null })).error).toMatch(/recheck/i);
   });
 
   it('points each state at the place the fix must happen', () => {
