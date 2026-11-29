@@ -75,7 +75,7 @@ export function scrollbackHeader(output: PaneOutput | null, agent: boolean, hist
   if (history.kind === 'failed') return 'history-failed';
   if (!agent) {
     if (output.source !== 'visible') return 'start';
-    return output.refused ? 'history-screen' : 'history-unreadable';
+    if (history.kind === 'idle') return output.refused ? 'history-screen' : 'history-unreadable';
   }
   if (busy && (history.kind === 'idle' || history.kind === 'none' || history.kind === 'screen')) return 'history-busy';
   return history.kind === 'idle' ? 'load-history' : `history-${history.kind}`;
@@ -201,7 +201,7 @@ export function PaneView({ live, paneId, agent, agentStatus, footer, overlay }: 
 
   const canLoadEarlier = history.kind === 'shown' && history.partial && !!reader && reader.historyWindow < MAX_LINES;
   const loadEarlier = async () => {
-    if (history.kind !== 'shown' || history.loadingEarlier || !canLoadEarlier) return;
+    if (history.kind !== 'shown' || history.loadingEarlier || !history.partial) return;
     const prevCount = history.lines.length;
     setHistory({ ...history, loadingEarlier: true });
     try {
@@ -386,7 +386,9 @@ function ListHeader({ header, agent, lines, kept, partial, canEarlier, onLoadMor
                 ? 'Earlier output not loaded · '
                 : 'Start of output · '
               : header === 'history-none'
-                ? 'No older agent history · '
+                ? agent
+                  ? 'No older agent history · '
+                  : 'No older output · '
                 : "Couldn't load history · "}
             <Text style={{ color: colors.accent }}>{header === 'load-history' ? 'Load agent history' : 'Retry'}</Text>
           </Text>
@@ -417,7 +419,7 @@ function ListHeader({ header, agent, lines, kept, partial, canEarlier, onLoadMor
         </Text>
       );
     case 'history-loading':
-      return <Text style={muted}>Loading agent history…</Text>;
+      return <Text style={muted}>{agent ? 'Loading agent history…' : 'Loading history…'}</Text>;
     case 'history-earlier':
       return <Text style={muted}>Loading earlier history…</Text>;
     case 'history-shown':

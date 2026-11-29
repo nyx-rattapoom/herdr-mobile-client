@@ -11,7 +11,7 @@ export type AgentHistory = { text: string; truncated: boolean; source: ReadSourc
 type Query = <T>(method: string, params: Record<string, unknown>, timeoutMs?: number) => Promise<T>;
 
 const isNotIdleRefusal = (e: unknown) =>
-  e instanceof Error && /not idle|can only be captured by scrolling while idle/.test(e.message);
+  e instanceof Error && /can only be captured by scrolling while idle/.test(e.message);
 
 export const DEFAULT_LINES = 300;
 export const MAX_LINES = 10_000;
@@ -98,7 +98,7 @@ export class PaneReader {
    * through server-side scrollback beyond the first page.
    */
   loadEarlier(): Promise<AgentHistory> {
-    this.historyLines = Math.min(this.historyLines * 4, MAX_LINES);
+    if (this.historyLines < MAX_LINES) this.historyLines = Math.min(this.historyLines * 4, MAX_LINES);
     return this.loadHistory();
   }
 

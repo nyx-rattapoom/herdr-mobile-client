@@ -116,6 +116,18 @@ describe('PaneReader', () => {
     r.stop();
   });
 
+  it('does not treat a transient error that merely mentions idleness as the refusal', async () => {
+    const query = jest.fn(async (_m: string, p: Record<string, unknown>) => {
+      if (p.source === 'recent') throw new Error('pane.read failed: agent not idle');
+      return { read: { text: 'screen' } };
+    }) as never;
+    const r = new PaneReader(query, 'w1:p1', () => {}, () => {}, 1000);
+    r.start();
+    await tick();
+    expect(await r.loadHistory()).toEqual({ text: 'screen', truncated: false, source: 'visible' });
+    r.stop();
+  });
+
   it('rejects a history read with the deep-read error when the screen also fails', async () => {
     const query = jest.fn(async (_m: string, p: Record<string, unknown>) => {
       if (p.source === 'recent') throw new Error('alternate-screen history can only be captured by scrolling while idle');
@@ -155,7 +167,8 @@ describe('PaneReader', () => {
   it('reports a refused paged read as visible like the first page', async () => {
     let refuse = false;
     const query = jest.fn(async (_m: string, p: Record<string, unknown>) => {
-      if (p.source === 'recent' && refuse) throw new Error('not idle');
+      if (p.source === 'recent' && refuse)
+        throw new Error('alternate-screen history can only be captured by scrolling while idle');
       return { read: { text: 'h' } };
     }) as never;
     const r = new PaneReader(query, 'w1:p1', () => {}, () => {}, 1000);
@@ -258,7 +271,8 @@ describe('PaneReader', () => {
   it('keeps trying the deep read on later ticks while falling back', async () => {
     let refuse = true;
     const query = jest.fn(async (_m: string, p: Record<string, unknown>) => {
-      if (p.source === 'recent' && refuse) throw new Error('not idle');
+      if (p.source === 'recent' && refuse)
+        throw new Error('alternate-screen history can only be captured by scrolling while idle');
       return { read: { text: p.source === 'recent' ? 'scrollback' : 'screen' } };
     }) as never;
     const outputs: PaneOutput[] = [];

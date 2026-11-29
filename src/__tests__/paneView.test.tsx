@@ -3,7 +3,7 @@ import { join } from 'path';
 import { FlatList, Pressable, Text } from 'react-native';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 
-import { HISTORY_LINES } from '../live/PaneReader';
+import { HISTORY_LINES, MAX_LINES } from '../live/PaneReader';
 import type { LiveSession } from '../live/LiveSession';
 import { PaneView, scrollbackHeader } from '../screens/PaneView';
 import { cellMetrics } from '../screens/TermView';
@@ -233,6 +233,42 @@ describe('PaneView history', () => {
     act(() => r!.unmount());
   });
 
+  it('keeps Retry working at the history-window cap by re-reading the same window', async () => {
+    const wide = Array.from({ length: 20 }, (_, i) => `h${i}`).join('\n');
+    let fail = false;
+    const reads: (number | undefined)[] = [];
+    const query = jest.fn(async (_m: string, p: Record<string, unknown>) => {
+      if (p.format === 'text') {
+        if (p.source === 'recent') reads.push(p.lines as number | undefined);
+        if (fail) throw new Error('pane.read timed out after 25000 ms');
+        return { read: { text: (p.lines as number) > HISTORY_LINES ? wide : history, truncated: true } };
+      }
+      return { read: { text: screen, truncated: false } };
+    });
+    const live = { query } as unknown as LiveSession;
+    let r: ReactTestRenderer | undefined;
+    await act(async () => {
+      r = create(<PaneView live={live} paneId="w1:p1" agent="claude" />);
+    });
+    await press(r!, 'load-history');
+    expect(data(r!)).toHaveLength(12);
+    fail = true;
+    await press(r!, 'load-earlier');
+    expect(data(r!)).toHaveLength(12);
+    expect(texts(r!)).toContain('Older output is temporarily unreadable · Retry');
+    await press(r!, 'load-history');
+    expect(data(r!)).toHaveLength(12);
+    expect(texts(r!)).toContain('Older output is temporarily unreadable · Retry');
+    const atCap = reads.length;
+    expect(reads[atCap - 1]).toBe(MAX_LINES);
+    await press(r!, 'load-history');
+    expect(reads.length).toBe(atCap + 1);
+    expect(reads[reads.length - 1]).toBe(MAX_LINES);
+    expect(data(r!)).toHaveLength(12);
+    expect(texts(r!)).toContain('Older output is temporarily unreadable · Retry');
+    act(() => r!.unmount());
+  });
+
   it('clears the screen-owned state once a recent read succeeds again', async () => {
     let refuse = true;
     const query = jest.fn(async (_m: string, p: Record<string, unknown>) => {
@@ -302,7 +338,7 @@ describe('PaneView history', () => {
 
   it('renders a pane without an agent through the visible fallback', async () => {
     const query = jest.fn(async (_m: string, p: Record<string, unknown>) => {
-      if (p.source === 'recent') throw new Error('not idle');
+      if (p.source === 'recent') throw new Error('alternate-screen history can only be captured by scrolling while idle');
       return { read: { text: screen, truncated: false } };
     });
     const live = { query } as unknown as LiveSession;
@@ -313,6 +349,30 @@ describe('PaneView history', () => {
     expect(data(r!)).toHaveLength(3);
     expect(texts(r!)).toContain("Older output is unreadable while the pane's app owns the screen · Retry");
     expect(texts(r!).some((t) => t.includes('boom') || t.toLowerCase().includes('error'))).toBe(false);
+    act(() => r!.unmount());
+  });
+
+  it('uses neutral history copy on panes without an agent', async () => {
+    let release: (v: unknown) => void = () => {};
+    const query = jest.fn(async (_m: string, p: Record<string, unknown>) => {
+      if (p.source === 'recent' && p.format === 'ansi') throw new Error('pane.read timed out after 25000 ms');
+      if (p.format === 'text') return new Promise((res) => (release = res));
+      return { read: { text: screen, truncated: false } };
+    });
+    const live = { query } as unknown as LiveSession;
+    let r: ReactTestRenderer | undefined;
+    await act(async () => {
+      r = create(<PaneView live={live} paneId="w1:p1" />);
+    });
+    expect(texts(r!)).toContain('Older output is temporarily unreadable · Retry');
+    await press(r!, 'load-history');
+    expect(texts(r!)).toContain('Loading history…');
+    release({ read: { text: screen, truncated: false } });
+    await act(async () => {
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+    });
+    expect(texts(r!)).toContain('No older output · Retry');
+    expect(texts(r!).some((t) => t.toLowerCase().includes('agent'))).toBe(false);
     act(() => r!.unmount());
   });
 
