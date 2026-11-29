@@ -6,6 +6,7 @@ import {
   MAX_TEXT_CHARS,
   PaneReader,
   capText,
+  type PaneOutput,
 } from '../live/PaneReader';
 
 describe('PaneReader', () => {
@@ -25,8 +26,9 @@ describe('PaneReader', () => {
     return { r, calls, outputs, errors, query };
   };
   const tick = async () => {
-    await Promise.resolve();
-    await Promise.resolve();
+    // A tick can chain a recent read, its visible fallback and the error
+    // handler; flush enough microtask hops for any of those to settle.
+    for (let i = 0; i < 10; i++) await Promise.resolve();
   };
 
   it('reads recent ANSI output and only emits changes', async () => {
@@ -83,9 +85,74 @@ describe('PaneReader', () => {
     const r = new PaneReader(query, 'w1:p1', () => {}, () => {}, 1000);
     r.start();
     await tick();
-    expect(await r.loadHistory()).toEqual({ text: 'old\nscreen', truncated: true });
+    expect(await r.loadHistory()).toEqual({ text: 'old\nscreen', truncated: true, source: 'recent' });
     expect(query.mock.calls[1][1]).toEqual({ pane_id: 'w1:p1', source: 'recent', lines: HISTORY_LINES, format: 'text' });
     expect(timeouts).toEqual([undefined, HISTORY_TIMEOUT_MS]);
+    r.stop();
+  });
+
+  it('answers a refused history read with the visible screen', async () => {
+    const query = jest.fn(async (_m: string, p: Record<string, unknown>) => {
+      if (p.source === 'recent') throw new Error('alternate-screen history can only be captured by scrolling while idle');
+      return { read: { text: 'screen', truncated: false } };
+    }) as never;
+    const r = new PaneReader(query, 'w1:p1', () => {}, () => {}, 1000);
+    r.start();
+    await tick();
+    expect(await r.loadHistory()).toEqual({ text: 'screen', truncated: false, source: 'visible' });
+    expect((query as jest.Mock).mock.calls[3][1]).toEqual({ pane_id: 'w1:p1', source: 'visible', format: 'text' });
+    r.stop();
+  });
+
+  it('rejects a history read with the deep-read error when the screen also fails', async () => {
+    const query = jest.fn(async (_m: string, p: Record<string, unknown>) => {
+      if (p.source === 'recent') throw new Error('alternate-screen history can only be captured by scrolling while idle');
+      throw new Error('pane.read timed out after 25000 ms');
+    }) as never;
+    const r = new PaneReader(query, 'w1:p1', () => {}, () => {}, 1000);
+    r.start();
+    await tick();
+    await expect(r.loadHistory()).rejects.toThrow('alternate-screen history');
+    r.stop();
+  });
+
+  it('pages back through server-side history by widening the window', async () => {
+    const windows: (number | undefined)[] = [];
+    const query = jest.fn(async (_m: string, p: Record<string, unknown>) => {
+      if (p.format === 'text') windows.push(p.lines as number | undefined);
+      return { read: { text: 'h', truncated: true } };
+    }) as never;
+    const r = new PaneReader(query, 'w1:p1', () => {}, () => {}, 1000);
+    r.start();
+    await tick();
+    expect(await r.loadHistory()).toEqual({ text: 'h', truncated: true, source: 'recent' });
+    expect(r.historyWindow).toBe(HISTORY_LINES);
+    await tick();
+    expect(await r.loadEarlier()).toEqual({ text: 'h', truncated: true, source: 'recent' });
+    expect(r.historyWindow).toBe(HISTORY_LINES * 4);
+    await tick();
+    expect(await r.loadEarlier()).toEqual({ text: 'h', truncated: true, source: 'recent' });
+    expect(r.historyWindow).toBe(MAX_LINES);
+    await tick();
+    expect(await r.loadEarlier()).toEqual({ text: 'h', truncated: true, source: 'recent' });
+    expect(r.historyWindow).toBe(MAX_LINES);
+    expect(windows).toEqual([HISTORY_LINES, HISTORY_LINES * 4, MAX_LINES, MAX_LINES]);
+    r.stop();
+  });
+
+  it('reports a refused paged read as visible like the first page', async () => {
+    let refuse = false;
+    const query = jest.fn(async (_m: string, p: Record<string, unknown>) => {
+      if (p.source === 'recent' && refuse) throw new Error('not idle');
+      return { read: { text: 'h' } };
+    }) as never;
+    const r = new PaneReader(query, 'w1:p1', () => {}, () => {}, 1000);
+    r.start();
+    await tick();
+    expect(await r.loadEarlier()).toEqual({ text: 'h', truncated: false, source: 'recent' });
+    refuse = true;
+    await tick();
+    expect(await r.loadEarlier()).toEqual({ text: 'h', truncated: false, source: 'visible' });
     r.stop();
   });
 
@@ -115,15 +182,15 @@ describe('PaneReader', () => {
       if (p.format === 'text' && fail) throw new Error('pane.read timed out after 25000 ms');
       return { read: { text: p.format === 'text' ? 'h' : 's' } };
     }) as never;
-    const formats = () => (query as jest.Mock).mock.calls.map((c) => c[1].format);
+    const sources = () => (query as jest.Mock).mock.calls.map((c) => c[1].source);
     const r = new PaneReader(query, 'w1:p1', () => {}, () => {}, 1000);
     r.start();
     await tick();
     await expect(r.loadHistory()).rejects.toThrow('timed out');
     await tick();
-    expect(formats()).toEqual(['ansi', 'text', 'ansi']);
+    expect(sources()).toEqual(['recent', 'recent', 'visible', 'recent']);
     fail = false;
-    expect(await r.loadHistory()).toEqual({ text: 'h', truncated: false });
+    expect(await r.loadHistory()).toEqual({ text: 'h', truncated: false, source: 'recent' });
     r.stop();
   });
 
@@ -157,7 +224,58 @@ describe('PaneReader', () => {
     r.stop();
     jest.advanceTimersByTime(5000);
     await tick();
-    expect(query).toHaveBeenCalledTimes(1);
+    expect(query).toHaveBeenCalledTimes(2);
+  });
+
+  it('falls back to a visible read when the pane refuses a deep one', async () => {
+    const query = jest.fn(async (_m: string, p: Record<string, unknown>) => {
+      if (p.source === 'recent') throw new Error('alternate-screen history can only be captured by scrolling while idle');
+      return { read: { text: 'screen' } };
+    }) as never;
+    const outputs: PaneOutput[] = [];
+    const errors: unknown[] = [];
+    const r = new PaneReader(query, 'w1:p1', (o) => outputs.push(o), (e) => errors.push(e), 1000);
+    r.start();
+    await tick();
+    expect(errors).toEqual([]);
+    expect(outputs).toEqual([{ text: 'screen', truncated: false, lines: 0, source: 'visible' }]);
+    expect((query as jest.Mock).mock.calls.map((c) => c[1].source)).toEqual(['recent', 'visible']);
+    r.stop();
+  });
+
+  it('keeps trying the deep read on later ticks while falling back', async () => {
+    let refuse = true;
+    const query = jest.fn(async (_m: string, p: Record<string, unknown>) => {
+      if (p.source === 'recent' && refuse) throw new Error('not idle');
+      return { read: { text: p.source === 'recent' ? 'scrollback' : 'screen' } };
+    }) as never;
+    const outputs: PaneOutput[] = [];
+    const r = new PaneReader(query, 'w1:p1', (o) => outputs.push(o), () => {}, 1000);
+    r.start();
+    await tick();
+    jest.advanceTimersByTime(1000);
+    await tick();
+    refuse = false;
+    jest.advanceTimersByTime(1000);
+    await tick();
+    expect(outputs.map((o) => [o.source, o.text])).toEqual([
+      ['visible', 'screen'],
+      ['recent', 'scrollback'],
+    ]);
+    r.stop();
+  });
+
+  it('reports the deep-read error when even the visible read fails', async () => {
+    const query = jest.fn(async () => {
+      throw new Error('connection closed: eof');
+    });
+    const errors: unknown[] = [];
+    const r = new PaneReader(query, 'p', () => {}, (e) => errors.push(e), 1000);
+    r.start();
+    await tick();
+    expect(errors).toHaveLength(1);
+    expect((errors[0] as Error).message).toBe('connection closed: eof');
+    r.stop();
   });
 });
 

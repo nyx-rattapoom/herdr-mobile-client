@@ -1,5 +1,12 @@
-export type PaneOutput = { text: string; truncated: boolean; lines: number };
-export type AgentHistory = { text: string; truncated: boolean };
+/**
+ * Where a read came from. `recent` is the pane's scrollback plus screen; a pane
+ * whose inner app owns the alternate screen can refuse deep `recent` reads, and
+ * `visible` (the current screen only) is the fallback that always answers.
+ */
+export type ReadSource = 'recent' | 'visible';
+
+export type PaneOutput = { text: string; truncated: boolean; lines: number; source?: ReadSource };
+export type AgentHistory = { text: string; truncated: boolean; source: ReadSource };
 
 type Query = <T>(method: string, params: Record<string, unknown>, timeoutMs?: number) => Promise<T>;
 
@@ -23,6 +30,7 @@ export class PaneReader {
   private last: PaneOutput | null = null;
   private failed = false;
   private lines = DEFAULT_LINES;
+  private historyLines = HISTORY_LINES;
   private history: Promise<AgentHistory> | null = null;
 
   constructor(
@@ -57,13 +65,19 @@ export class PaneReader {
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
     const read = (async () => {
-      const res = await this.query<{ read?: { text?: string; truncated?: boolean } }>(
-        'pane.read',
-        { pane_id: this.paneId, source: 'recent', lines: HISTORY_LINES, format: 'text' },
-        HISTORY_TIMEOUT_MS,
-      );
-      const { text, capped } = capText(typeof res?.read?.text === 'string' ? res.read.text : '');
-      return { text, truncated: capped || res?.read?.truncated === true };
+      try {
+        return await this.readText('recent', this.historyLines);
+      } catch (recentError) {
+        try {
+          // A pane whose inner app owns the alternate screen refuses deep
+          // reads (Herdr can only capture that history by scrolling while it
+          // is idle). The screen itself always answers, so the caller can say
+          // so honestly; anything older waits until the app is idle.
+          return await this.readText('visible');
+        } catch {
+          throw recentError;
+        }
+      }
     })();
     this.history = read;
     const resume = () => {
@@ -73,6 +87,19 @@ export class PaneReader {
     };
     read.then(resume, resume);
     return read;
+  }
+
+  /**
+   * Widen the history window and read again, so "Load earlier" pages back
+   * through server-side scrollback beyond the first page.
+   */
+  loadEarlier(): Promise<AgentHistory> {
+    this.historyLines = Math.min(this.historyLines * 4, MAX_LINES);
+    return this.loadHistory();
+  }
+
+  get historyWindow(): number {
+    return this.historyLines;
   }
 
   pokeNow(): void {
@@ -90,16 +117,19 @@ export class PaneReader {
     if (!this.running || this.inFlight || this.history) return;
     this.inFlight = true;
     try {
-      const lines = this.lines;
-      const res = await this.query<{ read?: { text?: string; truncated?: boolean } }>('pane.read', {
-        pane_id: this.paneId,
-        source: 'recent',
-        lines,
-        format: 'ansi',
-      });
-      const raw = typeof res?.read?.text === 'string' ? res.read.text : '';
-      const { text, capped } = capText(raw);
-      const out: PaneOutput = { text, truncated: capped || res?.read?.truncated === true, lines };
+      let out: PaneOutput;
+      try {
+        out = await this.readAnsi('recent', this.lines);
+      } catch (recentError) {
+        try {
+          // A deep read can be refused while a pane's inner app owns the
+          // alternate screen (a full-screen agent TUI at work). The screen
+          // still renders, and the next tick tries `recent` again on its own.
+          out = await this.readAnsi('visible');
+        } catch {
+          throw recentError;
+        }
+      }
       if (this.running && (!this.last || this.failed || out.text !== this.last.text || out.lines !== this.last.lines)) {
         this.last = out;
         this.failed = false;
@@ -115,5 +145,30 @@ export class PaneReader {
         void this.tick();
       }, this.intervalMs);
     }
+  }
+
+  private async readAnsi(source: ReadSource, lines?: number): Promise<PaneOutput> {
+    const params: Record<string, unknown> =
+      source === 'recent'
+        ? { pane_id: this.paneId, source, lines, format: 'ansi' }
+        : { pane_id: this.paneId, source, format: 'ansi' };
+    const res = await this.query<{ read?: { text?: string; truncated?: boolean } }>('pane.read', params);
+    const raw = typeof res?.read?.text === 'string' ? res.read.text : '';
+    const { text, capped } = capText(raw);
+    return { text, truncated: capped || res?.read?.truncated === true, lines: lines ?? 0, source };
+  }
+
+  private async readText(source: ReadSource, lines?: number): Promise<AgentHistory> {
+    const params: Record<string, unknown> =
+      source === 'recent'
+        ? { pane_id: this.paneId, source, lines, format: 'text' }
+        : { pane_id: this.paneId, source, format: 'text' };
+    const res = await this.query<{ read?: { text?: string; truncated?: boolean } }>(
+      'pane.read',
+      params,
+      HISTORY_TIMEOUT_MS,
+    );
+    const { text, capped } = capText(typeof res?.read?.text === 'string' ? res.read.text : '');
+    return { text, truncated: capped || res?.read?.truncated === true, source };
   }
 }

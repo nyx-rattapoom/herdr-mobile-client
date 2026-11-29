@@ -3,8 +3,10 @@ import { join } from 'path';
 import { FlatList, Pressable, Text } from 'react-native';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 
+import { HISTORY_LINES } from '../live/PaneReader';
 import type { LiveSession } from '../live/LiveSession';
 import { PaneView, scrollbackHeader } from '../screens/PaneView';
+import { cellMetrics } from '../screens/TermView';
 
 const out = (truncated: boolean) => ({ text: 'x', truncated, lines: 300 });
 
@@ -31,6 +33,20 @@ describe('scrollbackHeader', () => {
     expect(scrollbackHeader(out(false), true, { kind: 'failed', message: 'x' })).toBe('history-failed');
     expect(scrollbackHeader(out(true), true, { kind: 'shown', lines: [], partial: false })).toBe('history-shown');
     expect(scrollbackHeader(null, true, { kind: 'idle' })).toBe('loading');
+  });
+
+  it('explains a pane whose app owns the screen, from the visible fallback', () => {
+    expect(scrollbackHeader({ ...out(false), source: 'visible' }, true, { kind: 'idle' }, true)).toBe('history-busy');
+    expect(scrollbackHeader({ ...out(false), source: 'visible' }, true, { kind: 'screen' })).toBe('history-screen');
+    expect(scrollbackHeader({ ...out(false), source: 'visible' }, false, { kind: 'idle' })).toBe('history-screen');
+    expect(scrollbackHeader({ ...out(false), source: 'recent' }, false, { kind: 'idle' })).toBe('start');
+  });
+
+  it('says when an earlier history page is on its way', () => {
+    expect(scrollbackHeader(out(false), true, { kind: 'shown', lines: [], partial: true, loadingEarlier: true })).toBe(
+      'history-earlier',
+    );
+    expect(scrollbackHeader(out(false), true, { kind: 'shown', lines: [], partial: true })).toBe('history-shown');
   });
 });
 
@@ -86,14 +102,78 @@ describe('PaneView history', () => {
     act(() => r.unmount());
   });
 
-  it('keeps a way back to live in view and marks a partial history', async () => {
+  it('keeps a way back to live in view and offers to page earlier when partial', async () => {
     const r = await render(history, true);
     await press(r, 'load-history');
-    expect(texts(r)).toContain('Agent history, partial (plain text) · Back to live');
+    expect(texts(r)).toContain('Agent history, partial (plain text) · Load earlier');
     expect(texts(r)).toContain('↓ Back to live');
     await press(r, 'jump-bottom');
     expect(data(r)).toHaveLength(3);
     act(() => r.unmount());
+  });
+
+  it('pages earlier through server-side history and holds the reading place', async () => {
+    const wide = Array.from({ length: 20 }, (_, i) => `h${i}`).join('\n');
+    const query = jest.fn(async (_m: string, p: Record<string, unknown>) => {
+      if (p.format === 'text') {
+        if (p.source === 'visible') return { read: { text: screen } };
+        return { read: { text: (p.lines as number) > HISTORY_LINES ? wide : history, truncated: true } };
+      }
+      return { read: { text: screen, truncated: false } };
+    });
+    const live = { query } as unknown as LiveSession;
+    const offset = jest.spyOn(FlatList.prototype, 'scrollToOffset').mockImplementation(() => {});
+    let r: ReactTestRenderer | undefined;
+    await act(async () => {
+      r = create(<PaneView live={live} paneId="w1:p1" agent="claude" />);
+    });
+    const list = () => r!.root.findByProps({ testID: 'pane-output' }).props;
+    const h = cellMetrics(12).h;
+    await press(r!, 'load-history');
+    expect(data(r!)).toHaveLength(12);
+    await press(r!, 'load-earlier');
+    expect(data(r!)).toHaveLength(20);
+    expect(texts(r!)).toContain('Agent history, partial (plain text) · Load earlier');
+    act(() => list().onContentSizeChange(0, 20 * h + 500));
+    expect(offset).toHaveBeenCalledWith({ offset: (20 - 12) * h, animated: false });
+    await press(r!, 'load-earlier');
+    expect(data(r!)).toHaveLength(20);
+    expect(texts(r!)).toContain('Agent history, partial (plain text) · Back to live');
+    act(() => r!.unmount());
+    offset.mockRestore();
+  });
+
+  it('answers a refused history read with the screen and an honest header', async () => {
+    const query = jest.fn(async (_m: string, p: Record<string, unknown>) => {
+      if (p.source === 'recent') throw new Error('alternate-screen history can only be captured by scrolling while idle');
+      return { read: { text: screen, truncated: false } };
+    });
+    const live = { query } as unknown as LiveSession;
+    let r: ReactTestRenderer | undefined;
+    await act(async () => {
+      r = create(<PaneView live={live} paneId="w1:p1" agent="claude" />);
+    });
+    expect(data(r!)).toHaveLength(3);
+    await press(r!, 'load-history');
+    expect(data(r!)).toHaveLength(3);
+    expect(texts(r!)).toContain("Older output is unreadable while the pane's app owns the screen · Retry");
+    act(() => r!.unmount());
+  });
+
+  it('renders a pane without an agent through the visible fallback', async () => {
+    const query = jest.fn(async (_m: string, p: Record<string, unknown>) => {
+      if (p.source === 'recent') throw new Error('not idle');
+      return { read: { text: screen, truncated: false } };
+    });
+    const live = { query } as unknown as LiveSession;
+    let r: ReactTestRenderer | undefined;
+    await act(async () => {
+      r = create(<PaneView live={live} paneId="w1:p1" />);
+    });
+    expect(data(r!)).toHaveLength(3);
+    expect(texts(r!)).toContain("Older output is unreadable while the pane's app owns the screen · Retry");
+    expect(texts(r!).some((t) => t.includes('boom') || t.toLowerCase().includes('error'))).toBe(false);
+    act(() => r!.unmount());
   });
 
   it('returns to live when input is sent from the composer', async () => {

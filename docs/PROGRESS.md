@@ -485,3 +485,36 @@ saved Core profile on iOS is gated before any native call.
   emoji clusters are not grapheme-clustered. Mouse, image protocols, IME parity and full win32-keyboard parity are
   not promised.
 - No real full-screen Core agent fixture was available, so desktop fidelity for those screens is unverified.
+
+## Reading earlier output while a pane's app owns the screen (2026-11-29)
+
+A pane whose inner app runs on the alternate screen (a full-screen agent TUI at work, or any TUI Herdr does not
+recognise as an agent) can refuse deep `pane.read` reads: Herdr can only capture that history by scrolling the
+pane while the app is idle, and its answer says to use `--source visible` instead. On such a pane the poll's
+`recent` read failed, the pane showed an error box instead of output, nothing accumulated to scroll back
+through, and "Load agent history" dead-ended in a retry that could only fail again.
+
+- `src/live/PaneReader.ts`: when the `recent` poll read fails, the tick falls back to `source: visible` (the
+  current screen) so the pane keeps rendering; the next tick tries `recent` again on its own, so full reads
+  resume without sticky state when the app goes idle. `loadHistory` does the same for the history read and now
+  reports which source answered. If even the visible read fails, the original deep-read error is reported.
+- `src/live/PaneReader.ts` paging: the history window starts at 1 000 lines and "Load earlier" widens it ×4 up
+  to the 10 000-line poll cap, re-reading server-side scrollback in pages instead of one shot.
+- `src/screens/PaneView.tsx`: a refused history read now answers with an honest header — "Older output is
+  unreadable while the pane's app owns the screen · Retry" — instead of pretending to load. This also covers
+  panes without a detected agent, which previously had no history affordance at all (their normal-screen
+  shallow reads keep the plain "Start of scrollback" header). While a paged history is partial, the header
+  offers "Load earlier"; the floating ↓ Back to live button stays for the way back, and the reader's place is
+  held across the page swap (older lines are prepended above the rows in view).
+- Swipes never had to reach the pane's app for any of this: the readback is server-side `pane.read` traffic,
+  so it works exactly when mouse capture swallows wheel gestures (the input path is untouched).
+
+Verification: unit tests in `paneReader.test.ts` (visible fallback and recovery of the poll, visible fallback
+of history reads, paged windows 1 000 → 4 000 → 10 000, error propagation when both reads fail) and
+`paneView.test.tsx` (header matrix for the screen-owned state, paging flow with place kept via
+`scrollToOffset`, honest header for refused reads, non-agent panes rendering through the fallback). Full suite
+green (45 suites / 386 tests), `npm run typecheck` and `npm run lint` clean (the pre-existing `require()`
+warning in `sheet.test.tsx` remains). Not run, and not claimed: emulator or live-Herdr validation — this task
+had no disposable Herdr session to drive; the fallback behaviour is pinned to Herdr 0.9.5's documented
+`--source` semantics (recent readback refusal on alternate-screen panes, `visible` as the always-answering
+fallback) from the scout report.

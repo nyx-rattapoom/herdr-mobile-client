@@ -14,8 +14,8 @@ import { parseAnsi, type Line } from '../live/ansi';
 import { dropWrappedLinks, layoutLine, type GridLine } from '../live/grid';
 import { usePaneOutput } from '../live/hooks';
 import type { LiveSession } from '../live/LiveSession';
-import type { PaneOutput } from '../live/PaneReader';
 import { EMPTY_KEPT, keepScrolledOff, shownRows, type Kept } from '../live/scrollback';
+import { MAX_LINES, type PaneOutput } from '../live/PaneReader';
 import { TERM_BG, TERM_FG, TermRow, useCellMetrics } from './TermView';
 import { ErrorBox, colors, styles } from './ui';
 
@@ -38,8 +38,9 @@ export type History =
   | { kind: 'idle' }
   | { kind: 'loading' }
   | { kind: 'none' }
+  | { kind: 'screen' }
   | { kind: 'failed'; message: string }
-  | { kind: 'shown'; lines: GridLine[]; partial: boolean };
+  | { kind: 'shown'; lines: GridLine[]; partial: boolean; loadingEarlier?: boolean };
 
 export type Header =
   | 'loading'
@@ -49,15 +50,18 @@ export type Header =
   | 'history-busy'
   | 'history-loading'
   | 'history-none'
+  | 'history-screen'
   | 'history-failed'
-  | 'history-shown';
+  | 'history-shown'
+  | 'history-earlier';
 
 export function scrollbackHeader(output: PaneOutput | null, agent: boolean, history: History, busy = false): Header {
-  if (history.kind === 'shown') return 'history-shown';
+  if (history.kind === 'shown') return history.loadingEarlier ? 'history-earlier' : 'history-shown';
   if (!output) return 'loading';
   if (output.truncated) return 'load-more';
-  if (!agent) return 'start';
-  if (busy && (history.kind === 'idle' || history.kind === 'none')) return 'history-busy';
+  if (history.kind === 'failed') return 'history-failed';
+  if (!agent) return output.source === 'visible' ? 'history-screen' : 'start';
+  if (busy && (history.kind === 'idle' || history.kind === 'none' || history.kind === 'screen')) return 'history-busy';
   return history.kind === 'idle' ? 'load-history' : `history-${history.kind}`;
 }
 
@@ -158,12 +162,32 @@ export function PaneView({ live, paneId, agent, agentStatus, footer, overlay }: 
     if (!reader || history.kind === 'loading') return;
     setHistory({ kind: 'loading' });
     try {
-      const { text, truncated } = await reader.loadHistory();
+      const { text, truncated, source } = await reader.loadHistory();
       const rows = parseOutput(text);
+      if (source === 'visible') return setHistory({ kind: 'screen' });
       if (contentRows(rows) <= contentRows(parsedNow.current)) return setHistory({ kind: 'none' });
       restore.current = null;
       setFollow(true);
       setHistory({ kind: 'shown', lines: rows.map((l) => layoutLine(l, TERM_FG, TERM_BG)), partial: truncated });
+    } catch (e) {
+      setHistory({ kind: 'failed', message: (e as Error)?.message ?? String(e) });
+    }
+  };
+
+  const canLoadEarlier = history.kind === 'shown' && history.partial && !!reader && reader.historyWindow < MAX_LINES;
+  const loadEarlier = async () => {
+    if (history.kind !== 'shown' || history.loadingEarlier || !canLoadEarlier) return;
+    const prevCount = history.lines.length;
+    setHistory({ ...history, loadingEarlier: true });
+    try {
+      const { text, truncated } = await reader.loadEarlier();
+      const rows = parseOutput(text);
+      if (contentRows(rows) <= contentRows(parsedNow.current)) return setHistory({ kind: 'none' });
+      const next = rows.map((l) => layoutLine(l, TERM_FG, TERM_BG));
+      // Older lines are prepended above the rows in view; hold the reader's
+      // place through the data swap the same way kept-row growth does.
+      restore.current = offsetY.current + Math.max(0, next.length - prevCount) * metrics.h;
+      setHistory({ kind: 'shown', lines: next, partial: truncated });
     } catch (e) {
       setHistory({ kind: 'failed', message: (e as Error)?.message ?? String(e) });
     }
@@ -252,11 +276,14 @@ export function PaneView({ live, paneId, agent, agentStatus, footer, overlay }: 
               <View style={{ height: HEADER_H, width: screenWidth - PAD * 2, justifyContent: 'center' }}>
                 <ListHeader
                   header={header}
+                  agent={!!agent}
                   lines={output?.lines ?? 0}
                   kept={keptLines.length}
                   partial={history.kind === 'shown' && history.partial}
+                  canEarlier={canLoadEarlier}
                   onLoadMore={() => reader?.loadMore()}
                   onLoadHistory={() => void loadHistory()}
+                  onLoadEarlier={() => void loadEarlier()}
                   onBackToLive={backToLive}
                 />
               </View>
@@ -290,15 +317,18 @@ export function PaneView({ live, paneId, agent, agentStatus, footer, overlay }: 
 
 type HeaderProps = {
   header: Header;
+  agent: boolean;
   lines: number;
   kept: number;
   partial: boolean;
+  canEarlier: boolean;
   onLoadMore: () => void;
   onLoadHistory: () => void;
+  onLoadEarlier: () => void;
   onBackToLive: () => void;
 };
 
-function ListHeader({ header, lines, kept, partial, onLoadMore, onLoadHistory, onBackToLive }: HeaderProps) {
+function ListHeader({ header, agent, lines, kept, partial, canEarlier, onLoadMore, onLoadHistory, onLoadEarlier, onBackToLive }: HeaderProps) {
   const muted = [styles.muted, { textAlign: 'center' as const }];
   const link = [styles.muted, { color: colors.accent, textAlign: 'center' as const }];
   switch (header) {
@@ -329,6 +359,15 @@ function ListHeader({ header, lines, kept, partial, onLoadMore, onLoadHistory, o
           </Text>
         </Pressable>
       );
+    case 'history-screen':
+      return (
+        <Pressable testID="load-history" onPress={onLoadHistory}>
+          <Text style={muted} numberOfLines={1}>
+            {"Older output is unreadable while the pane's app owns the screen · "}
+            <Text style={{ color: colors.accent }}>Retry</Text>
+          </Text>
+        </Pressable>
+      );
     case 'history-busy':
       return (
         <Text testID="history-busy" style={muted} numberOfLines={1}>
@@ -337,8 +376,16 @@ function ListHeader({ header, lines, kept, partial, onLoadMore, onLoadHistory, o
       );
     case 'history-loading':
       return <Text style={muted}>Loading agent history…</Text>;
+    case 'history-earlier':
+      return <Text style={muted}>Loading earlier history…</Text>;
     case 'history-shown':
-      return (
+      return canEarlier ? (
+        <Pressable testID="load-earlier" onPress={onLoadEarlier}>
+          <Text style={muted} numberOfLines={1}>
+            Agent history, partial (plain text) · <Text style={{ color: colors.accent }}>Load earlier</Text>
+          </Text>
+        </Pressable>
+      ) : (
         <Pressable testID="history-back" onPress={onBackToLive}>
           <Text style={muted} numberOfLines={1}>
             {partial ? 'Agent history, partial (plain text) · ' : 'Agent history (plain text) · '}
