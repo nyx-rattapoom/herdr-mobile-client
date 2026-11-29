@@ -508,6 +508,12 @@ through, and "Load agent history" dead-ended in a retry that could only fail aga
   held across the page swap (older lines are prepended above the rows in view).
 - Swipes never had to reach the pane's app for any of this: the readback is server-side `pane.read` traffic,
   so it works exactly when mouse capture swallows wheel gestures (the input path is untouched).
+- Follow-up review fixes: the reader now says *why* a `recent` read fell back to `visible` — only Herdr's
+  documented not-idle refusal ("can only be captured by scrolling while idle") marks a result as refused, so
+  timeouts and dropped connections get neutral wording ("Older output is temporarily unreadable · Retry")
+  instead of a false screen-ownership claim, and the claim clears on its own once a recent read succeeds
+  again. A paged "Load earlier" that is refused or fails no longer wipes the history page in view: the page
+  stays up with its scroll place, the header explains the block, and Retry re-runs the paged read.
 
 Verification: unit tests in `paneReader.test.ts` (visible fallback and recovery of the poll, visible fallback
 of history reads, paged windows 1 000 → 4 000 → 10 000, error propagation when both reads fail) and

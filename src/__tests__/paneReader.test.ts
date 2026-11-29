@@ -99,8 +99,20 @@ describe('PaneReader', () => {
     const r = new PaneReader(query, 'w1:p1', () => {}, () => {}, 1000);
     r.start();
     await tick();
-    expect(await r.loadHistory()).toEqual({ text: 'screen', truncated: false, source: 'visible' });
+    expect(await r.loadHistory()).toEqual({ text: 'screen', truncated: false, source: 'visible', refused: true });
     expect((query as jest.Mock).mock.calls[3][1]).toEqual({ pane_id: 'w1:p1', source: 'visible', format: 'text' });
+    r.stop();
+  });
+
+  it('does not mark a timed-out read as the not-idle refusal', async () => {
+    const query = jest.fn(async (_m: string, p: Record<string, unknown>) => {
+      if (p.source === 'recent') throw new Error('pane.read timed out after 25000 ms');
+      return { read: { text: 'screen' } };
+    }) as never;
+    const r = new PaneReader(query, 'w1:p1', () => {}, () => {}, 1000);
+    r.start();
+    await tick();
+    expect(await r.loadHistory()).toEqual({ text: 'screen', truncated: false, source: 'visible' });
     r.stop();
   });
 
@@ -152,7 +164,7 @@ describe('PaneReader', () => {
     expect(await r.loadEarlier()).toEqual({ text: 'h', truncated: false, source: 'recent' });
     refuse = true;
     await tick();
-    expect(await r.loadEarlier()).toEqual({ text: 'h', truncated: false, source: 'visible' });
+    expect(await r.loadEarlier()).toEqual({ text: 'h', truncated: false, source: 'visible', refused: true });
     r.stop();
   });
 
@@ -238,7 +250,7 @@ describe('PaneReader', () => {
     r.start();
     await tick();
     expect(errors).toEqual([]);
-    expect(outputs).toEqual([{ text: 'screen', truncated: false, lines: 0, source: 'visible' }]);
+    expect(outputs).toEqual([{ text: 'screen', truncated: false, lines: 0, source: 'visible', refused: true }]);
     expect((query as jest.Mock).mock.calls.map((c) => c[1].source)).toEqual(['recent', 'visible']);
     r.stop();
   });

@@ -30,15 +30,19 @@ describe('scrollbackHeader', () => {
   it('follows the history read', () => {
     expect(scrollbackHeader(out(false), true, { kind: 'loading' })).toBe('history-loading');
     expect(scrollbackHeader(out(false), true, { kind: 'none' })).toBe('history-none');
+    expect(scrollbackHeader(out(false), true, { kind: 'unreadable' })).toBe('history-unreadable');
     expect(scrollbackHeader(out(false), true, { kind: 'failed', message: 'x' })).toBe('history-failed');
     expect(scrollbackHeader(out(true), true, { kind: 'shown', lines: [], partial: false })).toBe('history-shown');
     expect(scrollbackHeader(null, true, { kind: 'idle' })).toBe('loading');
   });
 
-  it('explains a pane whose app owns the screen, from the visible fallback', () => {
+  it('explains a pane whose app owns the screen only for the documented refusal', () => {
     expect(scrollbackHeader({ ...out(false), source: 'visible' }, true, { kind: 'idle' }, true)).toBe('history-busy');
     expect(scrollbackHeader({ ...out(false), source: 'visible' }, true, { kind: 'screen' })).toBe('history-screen');
-    expect(scrollbackHeader({ ...out(false), source: 'visible' }, false, { kind: 'idle' })).toBe('history-screen');
+    expect(scrollbackHeader({ ...out(false), source: 'visible', refused: true }, false, { kind: 'idle' })).toBe(
+      'history-screen',
+    );
+    expect(scrollbackHeader({ ...out(false), source: 'visible' }, false, { kind: 'idle' })).toBe('history-unreadable');
     expect(scrollbackHeader({ ...out(false), source: 'recent' }, false, { kind: 'idle' })).toBe('start');
   });
 
@@ -47,6 +51,15 @@ describe('scrollbackHeader', () => {
       'history-earlier',
     );
     expect(scrollbackHeader(out(false), true, { kind: 'shown', lines: [], partial: true })).toBe('history-shown');
+  });
+
+  it('says why paging earlier is blocked while the page stays up', () => {
+    expect(scrollbackHeader(out(false), true, { kind: 'shown', lines: [], partial: true, blocked: 'screen' })).toBe(
+      'history-screen',
+    );
+    expect(scrollbackHeader(out(false), true, { kind: 'shown', lines: [], partial: true, blocked: 'unreadable' })).toBe(
+      'history-unreadable',
+    );
   });
 });
 
@@ -157,6 +170,133 @@ describe('PaneView history', () => {
     await press(r!, 'load-history');
     expect(data(r!)).toHaveLength(3);
     expect(texts(r!)).toContain("Older output is unreadable while the pane's app owns the screen · Retry");
+    act(() => r!.unmount());
+  });
+
+  it('keeps the shown page when a paged read is refused until the pane frees up', async () => {
+    const wide = Array.from({ length: 20 }, (_, i) => `h${i}`).join('\n');
+    let awake = false;
+    const query = jest.fn(async (_m: string, p: Record<string, unknown>) => {
+      if (p.source === 'recent' && awake)
+        throw new Error('alternate-screen history can only be captured by scrolling while idle');
+      if (p.format === 'text') return { read: { text: (p.lines as number) > HISTORY_LINES ? wide : history, truncated: true } };
+      return { read: { text: screen, truncated: false } };
+    });
+    const live = { query } as unknown as LiveSession;
+    let r: ReactTestRenderer | undefined;
+    await act(async () => {
+      r = create(<PaneView live={live} paneId="w1:p1" agent="claude" />);
+    });
+    await press(r!, 'load-history');
+    expect(data(r!)).toHaveLength(12);
+    awake = true;
+    await act(async () => {
+      jest.advanceTimersByTime(1000);
+    });
+    await press(r!, 'load-earlier');
+    expect(data(r!)).toHaveLength(12);
+    expect(texts(r!)).toContain("Older output is unreadable while the pane's app owns the screen · Retry");
+    awake = false;
+    await act(async () => {
+      jest.advanceTimersByTime(1000);
+    });
+    expect(data(r!)).toHaveLength(12);
+    expect(texts(r!)).toContain('Agent history, partial (plain text) · Load earlier');
+    await press(r!, 'load-earlier');
+    expect(data(r!)).toHaveLength(20);
+    act(() => r!.unmount());
+  });
+
+  it('keeps the shown page when a paged read fails, with neutral wording', async () => {
+    const wide = Array.from({ length: 20 }, (_, i) => `h${i}`).join('\n');
+    let fail = false;
+    const query = jest.fn(async (_m: string, p: Record<string, unknown>) => {
+      if (p.format === 'text' && fail) throw new Error('pane.read timed out after 25000 ms');
+      if (p.format === 'text') return { read: { text: (p.lines as number) > HISTORY_LINES ? wide : history, truncated: true } };
+      return { read: { text: screen, truncated: false } };
+    });
+    const live = { query } as unknown as LiveSession;
+    let r: ReactTestRenderer | undefined;
+    await act(async () => {
+      r = create(<PaneView live={live} paneId="w1:p1" agent="claude" />);
+    });
+    await press(r!, 'load-history');
+    expect(data(r!)).toHaveLength(12);
+    fail = true;
+    await press(r!, 'load-earlier');
+    expect(data(r!)).toHaveLength(12);
+    expect(texts(r!)).toContain('Older output is temporarily unreadable · Retry');
+    expect(texts(r!).some((t) => t.includes('owns the screen') || t.includes("Couldn't load"))).toBe(false);
+    fail = false;
+    await press(r!, 'load-history');
+    expect(data(r!)).toHaveLength(20);
+    act(() => r!.unmount());
+  });
+
+  it('clears the screen-owned state once a recent read succeeds again', async () => {
+    let refuse = true;
+    const query = jest.fn(async (_m: string, p: Record<string, unknown>) => {
+      if (p.source === 'recent' && refuse)
+        throw new Error('alternate-screen history can only be captured by scrolling while idle');
+      return { read: { text: p.format === 'text' ? history : screen, truncated: p.format === 'text' } };
+    });
+    const live = { query } as unknown as LiveSession;
+    let r: ReactTestRenderer | undefined;
+    await act(async () => {
+      r = create(<PaneView live={live} paneId="w1:p1" agent="claude" />);
+    });
+    await press(r!, 'load-history');
+    expect(data(r!)).toHaveLength(3);
+    expect(texts(r!)).toContain("Older output is unreadable while the pane's app owns the screen · Retry");
+    refuse = false;
+    await act(async () => {
+      jest.advanceTimersByTime(1000);
+    });
+    expect(texts(r!).some((t) => t.includes('Load agent history'))).toBe(true);
+    expect(texts(r!).some((t) => t.includes('owns the screen'))).toBe(false);
+    act(() => r!.unmount());
+  });
+
+  it('answers a timed-out history read with neutral wording, not a screen claim', async () => {
+    const query = jest.fn(async (_m: string, p: Record<string, unknown>) => {
+      if (p.source === 'recent' && p.format === 'text') throw new Error('pane.read timed out after 25000 ms');
+      return { read: { text: screen, truncated: false } };
+    });
+    const live = { query } as unknown as LiveSession;
+    let r: ReactTestRenderer | undefined;
+    await act(async () => {
+      r = create(<PaneView live={live} paneId="w1:p1" agent="claude" />);
+    });
+    await press(r!, 'load-history');
+    expect(data(r!)).toHaveLength(3);
+    expect(texts(r!)).toContain('Older output is temporarily unreadable · Retry');
+    expect(texts(r!).some((t) => t.includes('owns the screen') || t.includes("Couldn't load"))).toBe(false);
+    act(() => r!.unmount());
+  });
+
+  it('marks a plain pane after a transient poll failure as unreadable, then recovers', async () => {
+    let fail = false;
+    const query = jest.fn(async (_m: string, p: Record<string, unknown>) => {
+      if (p.source === 'recent' && p.format === 'ansi' && fail) throw new Error('pane.read timed out after 25000 ms');
+      return { read: { text: screen, truncated: false } };
+    });
+    const live = { query } as unknown as LiveSession;
+    let r: ReactTestRenderer | undefined;
+    await act(async () => {
+      r = create(<PaneView live={live} paneId="w1:p1" />);
+    });
+    expect(texts(r!)).toContain('Start of scrollback');
+    fail = true;
+    await act(async () => {
+      jest.advanceTimersByTime(1000);
+    });
+    expect(texts(r!)).toContain('Older output is temporarily unreadable · Retry');
+    expect(texts(r!).some((t) => t.includes('owns the screen'))).toBe(false);
+    fail = false;
+    await act(async () => {
+      jest.advanceTimersByTime(1000);
+    });
+    expect(texts(r!)).toContain('Start of scrollback');
     act(() => r!.unmount());
   });
 

@@ -5,10 +5,13 @@
  */
 export type ReadSource = 'recent' | 'visible';
 
-export type PaneOutput = { text: string; truncated: boolean; lines: number; source?: ReadSource };
-export type AgentHistory = { text: string; truncated: boolean; source: ReadSource };
+export type PaneOutput = { text: string; truncated: boolean; lines: number; source?: ReadSource; refused?: boolean };
+export type AgentHistory = { text: string; truncated: boolean; source: ReadSource; refused?: boolean };
 
 type Query = <T>(method: string, params: Record<string, unknown>, timeoutMs?: number) => Promise<T>;
+
+const isNotIdleRefusal = (e: unknown) =>
+  e instanceof Error && /not idle|can only be captured by scrolling while idle/.test(e.message);
 
 export const DEFAULT_LINES = 300;
 export const MAX_LINES = 10_000;
@@ -73,7 +76,8 @@ export class PaneReader {
           // reads (Herdr can only capture that history by scrolling while it
           // is idle). The screen itself always answers, so the caller can say
           // so honestly; anything older waits until the app is idle.
-          return await this.readText('visible');
+          const visible = await this.readText('visible');
+          return isNotIdleRefusal(recentError) ? { ...visible, refused: true } : visible;
         } catch {
           throw recentError;
         }
@@ -125,7 +129,8 @@ export class PaneReader {
           // A deep read can be refused while a pane's inner app owns the
           // alternate screen (a full-screen agent TUI at work). The screen
           // still renders, and the next tick tries `recent` again on its own.
-          out = await this.readAnsi('visible');
+          const visible = await this.readAnsi('visible');
+          out = isNotIdleRefusal(recentError) ? { ...visible, refused: true } : visible;
         } catch {
           throw recentError;
         }
