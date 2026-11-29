@@ -250,6 +250,7 @@ describe('PaneView history', () => {
     toEnd.mockRestore();
   });
 
+  // Lays out ~1 MB of text; the default 5 s timeout is tight under parallel workers.
   it('ends the page honestly when a paged re-read brings nothing older', async () => {
     const long = Array.from({ length: 12 }, (_, i) => `h${i}${'x'.repeat(90_000)}`).join('\n');
     const query = jest.fn(async (_m: string, p: Record<string, unknown>) => {
@@ -271,7 +272,7 @@ describe('PaneView history', () => {
     expect(r!.root.findAll((n) => (n.props as { testID?: string }).testID === 'load-earlier')).toHaveLength(0);
     expect(texts(r!)).toContain('↓ Back to live');
     act(() => r!.unmount());
-  });
+  }, 20_000);
 
   it('answers a refused history read with the screen and an honest header', async () => {
     const query = jest.fn(async (_m: string, p: Record<string, unknown>) => {

@@ -445,18 +445,18 @@ function ListHeader({ header, agent, lines, kept, canEarlier, onLoadMore, onRetr
           </Text>
         </Pressable>
       );
-  case 'history-busy':
-    return (
-      <Text testID="history-busy" style={muted} numberOfLines={1}>
-        {kept > 0
-          ? agent
-            ? 'Earlier output loads when the agent is idle'
-            : 'Earlier output loads when the pane is idle'
-          : agent
-            ? 'Agent history loads when the agent is idle'
-            : 'History loads when the pane is idle'}
-      </Text>
-    );
+    case 'history-busy':
+      return (
+        <Text testID="history-busy" style={muted} numberOfLines={1}>
+          {kept > 0
+            ? agent
+              ? 'Earlier output loads when the agent is idle'
+              : 'Earlier output loads when the pane is idle'
+            : agent
+              ? 'Agent history loads when the agent is idle'
+              : 'History loads when the pane is idle'}
+        </Text>
+      );
     case 'history-loading':
       return <Text style={muted}>{agent ? 'Loading agent history…' : 'Loading history…'}</Text>;
     case 'history-earlier':
