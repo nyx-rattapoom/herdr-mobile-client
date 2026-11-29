@@ -1,4 +1,4 @@
-import { findHerdrScript, wrap } from './sessions';
+import { findHerdrScript, parseFields, wrap } from './sessions';
 
 /** One saved SSH machine in a client's catalog (`herdr machine list --json`). */
 export type MachineProfile = {
@@ -28,7 +28,7 @@ export type MachineView = MachineProfile & {
   action: string;
   /** The app can fix it itself with `herdr machine enable <id>`. */
   canEnable: boolean;
-  /** Present only when herdr itself reported an error line. */
+  /** Detail shown under the action: herdr's error line, or a fallback when there is none. */
   error?: string;
 };
 
@@ -143,11 +143,7 @@ export function machinePanelCommand(herdrPath?: string): string {
 }
 
 export function parseMachinePanel(stdout: string): MachinePanelData {
-  const fields = new Map<string, string>();
-  for (const line of stdout.split('\n')) {
-    const tab = line.indexOf('\t');
-    if (tab > 0) fields.set(line.slice(0, tab), line.slice(tab + 1).trim());
-  }
+  const fields = parseFields(stdout);
   const bin = fields.get('HERDR') ?? '';
   const herdrBin = bin.startsWith('/') ? bin : null;
   const machines = parseMachineProfiles(fields.get('LIST') ?? '');
@@ -193,8 +189,14 @@ export function mergeMachineViews(machines: MachineProfile[], status: MachineSta
     views.push(machineView(entry));
     seen.add(p.id || p.label);
     if (s) {
-      if (s.id) seen.add(s.id);
-      if (s.label) seen.add(s.label);
+      if (s.id) {
+        byId.delete(s.id);
+        seen.add(s.id);
+      }
+      if (s.label) {
+        byLabel.delete(s.label);
+        seen.add(s.label);
+      }
     }
   }
   for (const s of status) {
@@ -269,12 +271,13 @@ export function machineView(entry: MachineStatusEntry): MachineView {
     unreachable: 'Could not reach the machine over SSH. Check it is powered on and reachable from this host.',
     attention: 'Needs attention. See the error below.',
   };
+  const detail = error ?? (state === 'attention' ? entry.status?.trim() || null : null);
   return {
     ...base,
     state,
     pill: state === 'auth' ? 'Auth' : state === 'hostkey' ? 'Host key' : state === 'server' ? 'Server down' : state === 'unreachable' ? 'Unreachable' : 'Attention',
     action: guidance[state],
     canEnable: false,
-    ...(error ? { error } : {}),
+    ...(detail ? { error: detail } : {}),
   };
 }

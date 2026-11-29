@@ -236,6 +236,21 @@ describe('mergeMachineViews', () => {
     expect(views[0].canEnable).toBe(true);
   });
 
+  it('consumes each fresh check exactly once', () => {
+    const byLabel = mergeMachineViews(
+      [profile({ id: 'a', label: 'box' }), profile({ id: 'b', label: 'box' })],
+      [{ label: 'box', status: 'reachable', error: null }],
+    );
+    expect(byLabel.filter((v) => v.state === 'reachable')).toHaveLength(1);
+    expect(byLabel.find((v) => v.id === 'b')).toMatchObject({ state: 'attention' });
+    const byId = mergeMachineViews(
+      [profile({ id: 'a' }), profile({ id: 'a', label: 'twin' })],
+      [{ id: 'a', status: 'reachable', error: null }],
+    );
+    expect(byId.filter((v) => v.state === 'reachable')).toHaveLength(1);
+    expect(byId.find((v) => v.label === 'twin')).toMatchObject({ state: 'attention' });
+  });
+
   it('appends status entries without a catalog profile', () => {
     const views = mergeMachineViews([], [{ id: 'z', label: 'z-box', status: 'reachable', error: null }]);
     expect(views).toHaveLength(1);
@@ -302,7 +317,12 @@ describe('machineView mapping', () => {
   it('maps raw status values when herdr reports no error line', () => {
     expect(machineView(entry({ status: 'auth required', error: null })).state).toBe('auth');
     expect(machineView(entry({ status: 'install or update', error: null })).state).toBe('server');
-    expect(machineView(entry({ status: 'not ready', error: null })).state).toBe('attention');
+    const unknown = machineView(entry({ status: 'not ready', error: null }));
+    expect(unknown.state).toBe('attention');
+    expect(unknown.error).toBe('not ready');
+    expect(machineView(entry({ status: null, error: 'disk quota exceeded while reading state' })).error).toBe(
+      'disk quota exceeded while reading state',
+    );
     expect(machineView(entry({ status: 'reachable' })).state).toBe('reachable');
     expect(machineView(entry({ status: null })).state).toBe('attention');
     expect(machineView(entry({ status: null })).error).toMatch(/recheck/i);
