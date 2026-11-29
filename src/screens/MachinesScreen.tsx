@@ -36,7 +36,7 @@ export function MachinesScreen({ host, herdrPath, run, onBack }: Props) {
   const [views, setViews] = useState<MachineView[] | null>(null);
   const [catalogRead, setCatalogRead] = useState(true);
   const [herdrFound, setHerdrFound] = useState(true);
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   // Promise-chain shape (no setState before the first await) so the mount
@@ -68,12 +68,26 @@ export function MachinesScreen({ host, herdrPath, run, onBack }: Props) {
     (id: string) => {
       setBusy(true);
       setError(null);
-      run(machineEnableCommand(id, herdrPath), 30_000)
+      let cmd: string;
+      try {
+        cmd = machineEnableCommand(id, herdrPath);
+      } catch (e: unknown) {
+        setError(describeSshError(e));
+        setBusy(false);
+        return;
+      }
+      run(cmd, 30_000)
+        .then((res) => {
+          if (res.exitCode !== 0) {
+            setError(`Could not enable this machine on ${host}. Run herdr machine enable in a terminal there, then recheck.`);
+            return;
+          }
+          return load();
+        })
         .catch((e: unknown) => setError(describeSshError(e)))
-        .then(load)
         .finally(() => setBusy(false));
     },
-    [run, herdrPath, load],
+    [run, herdrPath, load, host],
   );
 
   return (

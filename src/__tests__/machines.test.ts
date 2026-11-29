@@ -1,14 +1,13 @@
 import { execFileSync } from 'child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 import {
   machineEnableCommand,
-  machineListCommand,
   machinePanelCommand,
-  machineStatusCommand,
-  machineStatusCommandFor,
   machineView,
   mergeMachineViews,
-  parseMachineList,
   parseMachinePanel,
   parseMachineStatus,
   type MachineStatusEntry,
@@ -33,7 +32,7 @@ const panel = (list: string, stat: string, bin = '/Users/u/.local/bin/herdr') =>
 
 describe('machine commands', () => {
   it('are single sh -c commands without nested single quotes or newlines', () => {
-    for (const c of [machineListCommand(), machineStatusCommand(), machinePanelCommand(), machineEnableCommand('abc123'), machineStatusCommandFor('lab-1')]) {
+    for (const c of [machinePanelCommand(), machineEnableCommand('abc123')]) {
       expect(c.startsWith("sh -c '")).toBe(true);
       expect(body(c)).not.toContain("'");
       expect(c).not.toContain('\n');
@@ -41,7 +40,7 @@ describe('machine commands', () => {
   });
 
   it('are valid POSIX shell (sh -n)', () => {
-    for (const c of [machineListCommand(), machineStatusCommand(), machinePanelCommand(), machineEnableCommand('abc123'), machineStatusCommandFor('lab-1')]) {
+    for (const c of [machinePanelCommand(), machineEnableCommand('abc123')]) {
       expect(() => execFileSync('sh', ['-n', '-c', body(c)], { stdio: 'pipe' })).not.toThrow();
     }
   });
@@ -65,10 +64,31 @@ describe('machine commands', () => {
     for (const bad of ['', 'a b', 'a;b', '$(id)', 'a`id`', '../x', "'x'"]) expect(() => machineEnableCommand(bad)).toThrow();
   });
 
-  it('single-machine status accepts a label or id and nothing else', () => {
-    expect(body(machineStatusCommandFor('build-box'))).toContain('machine status build-box --json');
-    expect(body(machineStatusCommandFor('aff1366632d0a9501b6807a2496ee6ce'))).toContain('machine status aff1366632d0a9501b6807a2496ee6ce');
-    for (const bad of ['', 'a b', 'a;b', '$(id)']) expect(() => machineStatusCommandFor(bad)).toThrow();
+  it('propagates the remote exit status instead of masking it', () => {
+    const bin = mkdtempSync(join(tmpdir(), 'herdr-bin-'));
+    const none = mkdtempSync(join(tmpdir(), 'herdr-none-'));
+    // PATH controls which herdr the script finds; a dead SHELL and an empty
+    // HOME keep the login-shell and ~/.local/bin fallbacks from finding a
+    // real binary.
+    const env = (path: string) => ({ ...process.env, PATH: path, HOME: none, SHELL: '/bin/herdr-test-no-such-shell' });
+    const statusOf = (path: string): number | null => {
+      try {
+        execFileSync('/bin/sh', ['-c', body(machineEnableCommand('abc123'))], { env: env(path), stdio: 'pipe' });
+        return 0;
+      } catch (e) {
+        return (e as { status: number | null }).status;
+      }
+    };
+    try {
+      writeFileSync(join(bin, 'herdr'), '#!/bin/sh\nexit 7\n', { mode: 0o755 });
+      expect(statusOf(bin)).toBe(7);
+      writeFileSync(join(bin, 'herdr'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+      expect(statusOf(bin)).toBe(0);
+      expect(statusOf(none)).toBe(93);
+    } finally {
+      rmSync(bin, { recursive: true, force: true });
+      rmSync(none, { recursive: true, force: true });
+    }
   });
 
   it('ignore an invalid configured herdr path rather than embedding it', () => {
@@ -106,33 +126,6 @@ describe('parseMachinePanel', () => {
     expect(r.herdrFound).toBe(true);
     expect(r.catalogRead).toBe(false);
     expect(r.views).toEqual([]);
-  });
-});
-
-describe('parseMachineList', () => {
-  it('parses saved profiles with defaults for missing fields', () => {
-    const r = parseMachineList(`HERDR\t/usr/bin/herdr\nLIST\t${JSON.stringify([
-      { id: 'id1', label: 'box', target: 'ssh://u@h', session: 'agents', enabled: true },
-      { name: 'aliased', id: 'id2' },
-      { label: 'no-id' },
-      'junk',
-    ])}\n`);
-    expect(r.herdrFound).toBe(true);
-    expect(r.machines).toEqual([
-      { id: 'id1', label: 'box', target: 'ssh://u@h', session: 'agents', enabled: true },
-      { id: 'id2', label: 'aliased', target: '', session: 'default', enabled: true },
-      { id: '', label: 'no-id', target: '', session: 'default', enabled: true },
-    ]);
-  });
-
-  it('accepts {machines:[]} and {ssh:[]} wrappers and rejects junk', () => {
-    expect(parseMachineList('HERDR\t/h\nLIST\t{"machines":[{"id":"a","label":"A"}]}\n').machines).toHaveLength(1);
-    expect(parseMachineList(`HERDR\t/h\nLIST\t${JSON.stringify({ version: 1, ssh: [{ id: 'a', label: 'A' }] })}\n`).machines).toHaveLength(1);
-    for (const out of ['HERDR\t/h\nLIST\t\n', 'HERDR\t/h\nLIST\tnot json\n', 'HERDR\t/h\nLIST\t{"ssh":{}}\n']) {
-      // Same convention as parseDiscovery: herdrFound means the list was readable.
-      expect(parseMachineList(out).machines).toEqual([]);
-      expect(parseMachineList(out).herdrFound).toBe(false);
-    }
   });
 });
 
@@ -183,6 +176,25 @@ describe('mergeMachineViews', () => {
       [{ label: 'box', status: 'reachable', error: null }],
     );
     expect(views[0]).toMatchObject({ label: 'box', state: 'reachable' });
+  });
+
+  it('never hands an id-bearing check to a same-label catalog twin', () => {
+    const views = mergeMachineViews(
+      [profile({ id: 'a', label: 'box' }), { id: 'b', label: 'box', target: 't', session: 's', enabled: false }],
+      [{ id: 'a', label: 'box', enabled: true, status: 'reachable', error: null }],
+    );
+    expect(views).toHaveLength(2);
+    expect(views[0]).toMatchObject({ id: 'a', state: 'reachable' });
+    expect(views[1]).toMatchObject({ id: 'b', state: 'disabled', canEnable: true });
+  });
+
+  it('joins a label-only profile to an id-bearing check exactly once', () => {
+    const views = mergeMachineViews(
+      [{ id: '', label: 'box', target: 't', session: 's', enabled: true }],
+      [{ id: 'x', label: 'box', enabled: true, status: 'reachable', error: null }],
+    );
+    expect(views).toHaveLength(1);
+    expect(views[0]).toMatchObject({ id: 'x', label: 'box', state: 'reachable' });
   });
 
   it('never pretends a skipped check is reachable', () => {

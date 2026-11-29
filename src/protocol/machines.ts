@@ -1,4 +1,4 @@
-import { findHerdrScript } from './sessions';
+import { findHerdrScript, wrap } from './sessions';
 
 /** One saved SSH machine in a client's catalog (`herdr machine list --json`). */
 export type MachineProfile = {
@@ -32,57 +32,16 @@ export type MachineView = MachineProfile & {
   error?: string;
 };
 
-const wrap = (script: string) => {
-  if (/['\n]/.test(script)) throw new Error('script must not contain single quotes or newlines');
-  return `sh -c '${script}'`;
-};
-
 /** Same binary discovery as session commands: configured path, PATH, login shell, ~/.local/bin. */
 const runMachineCommand = (args: string, herdrPath?: string): string =>
-  wrap(
-    [
-      findHerdrScript(herdrPath),
-      'printf "HERDR\\t%s\\n" "$H"',
-      `printf "OUT\\t"`,
-      `{ [ -n "$H" ] && "$H" machine ${args} 2>/dev/null; } || echo`,
-    ].join('; '),
-  );
+  wrap([findHerdrScript(herdrPath), '[ -n "$H" ] || exit 93', `"$H" machine ${args} 2>/dev/null`].join('; '));
 
-export function machineListCommand(herdrPath?: string): string {
-  return runMachineCommand('list --json', herdrPath);
-}
-
-export function machineStatusCommand(herdrPath?: string): string {
-  return runMachineCommand('status --json', herdrPath);
-}
-
-// Ids and labels are charset-checked below, so they can be embedded without
-// quoting: wrap() forbids single quotes in the script, and shellQuote would
-// add them.
+// The id is charset-checked below, so it can be embedded without quoting:
+// wrap() forbids single quotes in the script, and shellQuote would add them.
 export function machineEnableCommand(profileId: string, herdrPath?: string): string {
   const id = profileId.trim();
   if (!/^[A-Za-z0-9_-]+$/.test(id)) throw new Error('machine id must be letters, digits, _ or -');
   return runMachineCommand(`enable ${id}`, herdrPath);
-}
-
-export type MachinesDiscovery = {
-  herdrBin: string | null;
-  herdrFound: boolean;
-  machines: MachineProfile[];
-};
-
-/** The catalog of the client this app is SSH-ed into. Empty means no machines saved there. */
-export function parseMachineList(stdout: string): MachinesDiscovery {
-  const fields = new Map<string, string>();
-  for (const line of stdout.split('\n')) {
-    const tab = line.indexOf('\t');
-    if (tab > 0) fields.set(line.slice(0, tab), line.slice(tab + 1).trim());
-  }
-  const bin = fields.get('HERDR') ?? '';
-  const herdrBin = bin.startsWith('/') ? bin : null;
-
-  const listed = parseMachineProfiles(fields.get('LIST') ?? '');
-  return { herdrBin, herdrFound: listed !== null, machines: listed ?? [] };
 }
 
 function parseMachineProfiles(json: string): MachineProfile[] | null {
@@ -153,13 +112,6 @@ export function parseMachineStatus(stdout: string): MachineStatusEntry[] {
   return out;
 }
 
-/** Recheck one machine: herdr accepts a label or id (must be enabled). */
-export function machineStatusCommandFor(labelOrId: string, herdrPath?: string): string {
-  const who = labelOrId.trim();
-  if (!/^[A-Za-z0-9_.-]+$/.test(who)) throw new Error('machine label or id must be letters, digits, _ . or -');
-  return runMachineCommand(`status ${who} --json`, herdrPath);
-}
-
 const HOST_KEY = /host[-_ ]?key|hostkey|identification has changed|known_hosts|REMOTE HOST IDENTIFICATION/i;
 const AUTH = /auth|permission denied|access denied|publickey|password|login failed/i;
 const SERVER_DOWN = /stopped or incompatible|not installed|incompatible|install or update|server update|unsupported remote/i;
@@ -224,7 +176,9 @@ export function mergeMachineViews(machines: MachineProfile[], status: MachineSta
   const views: MachineView[] = [];
   const seen = new Set<string>();
   for (const p of machines) {
-    const s = (p.id && byId.get(p.id)) || byLabel.get(p.label) || null;
+    const idHit = p.id ? byId.get(p.id) : undefined;
+    const labelHit = byLabel.get(p.label);
+    const s = idHit ?? (labelHit && (!p.id || !labelHit.id) ? labelHit : undefined) ?? null;
     const entry: MachineStatusEntry = s
       ? {
           id: s.id ?? p.id,
@@ -240,6 +194,10 @@ export function mergeMachineViews(machines: MachineProfile[], status: MachineSta
         : { ...p, status: 'unknown', error: 'No fresh check yet; recheck to see its state.' };
     views.push(machineView(entry));
     seen.add(p.id || p.label);
+    if (s) {
+      if (s.id) seen.add(s.id);
+      if (s.label) seen.add(s.label);
+    }
   }
   for (const s of status) {
     const key = s.id || s.label || '';

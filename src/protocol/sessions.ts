@@ -29,7 +29,7 @@ export function findHerdrScript(herdrPath?: string): string {
   ].join('; ');
 }
 
-const wrap = (script: string) => {
+export const wrap = (script: string) => {
   if (/['\n]/.test(script)) throw new Error('script must not contain single quotes or newlines');
   return `sh -c '${script}'`;
 };
