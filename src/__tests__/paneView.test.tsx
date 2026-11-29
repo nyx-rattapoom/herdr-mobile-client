@@ -353,10 +353,11 @@ describe('PaneView history', () => {
   });
 
   it('uses neutral history copy on panes without an agent', async () => {
-    let release: (v: unknown) => void = () => {};
+    const pending: ((v: unknown) => void)[] = [];
+    const earlier = Array.from({ length: 12 }, (_, i) => `h${i}`).join('\n');
     const query = jest.fn(async (_m: string, p: Record<string, unknown>) => {
       if (p.source === 'recent' && p.format === 'ansi') throw new Error('pane.read timed out after 25000 ms');
-      if (p.format === 'text') return new Promise((res) => (release = res));
+      if (p.format === 'text') return new Promise((res) => pending.push(res));
       return { read: { text: screen, truncated: false } };
     });
     const live = { query } as unknown as LiveSession;
@@ -367,11 +368,26 @@ describe('PaneView history', () => {
     expect(texts(r!)).toContain('Older output is temporarily unreadable · Retry');
     await press(r!, 'load-history');
     expect(texts(r!)).toContain('Loading history…');
-    release({ read: { text: screen, truncated: false } });
+    pending.shift()!({ read: { text: screen, truncated: false } });
     await act(async () => {
       for (let i = 0; i < 10; i++) await Promise.resolve();
     });
     expect(texts(r!)).toContain('No older output · Retry');
+    expect(texts(r!).some((t) => t.toLowerCase().includes('agent'))).toBe(false);
+    await press(r!, 'load-history');
+    expect(texts(r!)).toContain('Loading history…');
+    pending.shift()!({ read: { text: earlier, truncated: true } });
+    await act(async () => {
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+    });
+    expect(texts(r!)).toContain('History, partial (plain text) · Load earlier');
+    expect(texts(r!).some((t) => t.toLowerCase().includes('agent'))).toBe(false);
+    await press(r!, 'load-earlier');
+    pending.shift()!({ read: { text: earlier, truncated: false } });
+    await act(async () => {
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+    });
+    expect(texts(r!)).toContain('History (plain text) · Back to live');
     expect(texts(r!).some((t) => t.toLowerCase().includes('agent'))).toBe(false);
     act(() => r!.unmount());
   });

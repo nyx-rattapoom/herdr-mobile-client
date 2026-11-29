@@ -422,20 +422,23 @@ function ListHeader({ header, agent, lines, kept, partial, canEarlier, onLoadMor
       return <Text style={muted}>{agent ? 'Loading agent history…' : 'Loading history…'}</Text>;
     case 'history-earlier':
       return <Text style={muted}>Loading earlier history…</Text>;
-    case 'history-shown':
+    case 'history-shown': {
+      const label = agent ? 'Agent history' : 'History';
       return canEarlier ? (
         <Pressable testID="load-earlier" onPress={onLoadEarlier}>
           <Text style={muted} numberOfLines={1}>
-            Agent history, partial (plain text) · <Text style={{ color: colors.accent }}>Load earlier</Text>
+            {`${label}, partial (plain text) · `}
+            <Text style={{ color: colors.accent }}>Load earlier</Text>
           </Text>
         </Pressable>
       ) : (
         <Pressable testID="history-back" onPress={onBackToLive}>
           <Text style={muted} numberOfLines={1}>
-            {partial ? 'Agent history, partial (plain text) · ' : 'Agent history (plain text) · '}
+            {partial ? `${label}, partial (plain text) · ` : `${label} (plain text) · `}
             <Text style={{ color: colors.accent }}>Back to live</Text>
           </Text>
         </Pressable>
       );
+    }
   }
 }
