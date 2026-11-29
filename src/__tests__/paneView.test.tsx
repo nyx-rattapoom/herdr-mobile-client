@@ -36,6 +36,15 @@ describe('scrollbackHeader', () => {
     expect(scrollbackHeader(null, true, { kind: 'idle' })).toBe('loading');
   });
 
+  it('keeps the history failure affordance when the poll window is truncated', () => {
+    expect(scrollbackHeader(out(true), true, { kind: 'unreadable' })).toBe('history-unreadable');
+    expect(scrollbackHeader(out(true), true, { kind: 'failed', message: 'x' })).toBe('history-failed');
+    expect(scrollbackHeader(out(true), false, { kind: 'unreadable' })).toBe('history-unreadable');
+    expect(scrollbackHeader(out(true), false, { kind: 'failed', message: 'x' })).toBe('history-failed');
+    expect(scrollbackHeader(out(true), true, { kind: 'idle' })).toBe('load-more');
+    expect(scrollbackHeader(out(true), true, { kind: 'none' })).toBe('load-more');
+  });
+
   it('explains a pane whose app owns the screen only for the documented refusal', () => {
     expect(scrollbackHeader({ ...out(false), source: 'visible' }, true, { kind: 'idle' }, true)).toBe('history-busy');
     expect(scrollbackHeader({ ...out(false), source: 'visible' }, true, { kind: 'screen' })).toBe('history-screen');
@@ -475,6 +484,36 @@ describe('PaneView history', () => {
     expect(data(r!)).toHaveLength(3);
     expect(texts(r!)).toContain('Older output is temporarily unreadable · Retry');
     expect(texts(r!).some((t) => t.includes('owns the screen') || t.includes("Couldn't load"))).toBe(false);
+    act(() => r!.unmount());
+  });
+
+  it('keeps the history Retry affordance when the poll window later becomes truncated', async () => {
+    let truncatedPoll = false;
+    let textReads = 0;
+    const query = jest.fn(async (_m: string, p: Record<string, unknown>) => {
+      if (p.format === 'text') {
+        textReads++;
+        if (p.source === 'recent') throw new Error('pane.read timed out after 25000 ms');
+        return { read: { text: screen, truncated: false } };
+      }
+      return { read: { text: screen, truncated: truncatedPoll } };
+    });
+    const live = { query } as unknown as LiveSession;
+    let r: ReactTestRenderer | undefined;
+    await act(async () => {
+      r = create(<PaneView live={live} paneId="w1:p1" agent="claude" />);
+    });
+    await press(r!, 'load-history');
+    expect(texts(r!)).toContain('Older output is temporarily unreadable · Retry');
+    truncatedPoll = true;
+    await act(async () => {
+      jest.advanceTimersByTime(1000);
+    });
+    expect(texts(r!).some((t) => t.includes('Load more scrollback'))).toBe(false);
+    expect(texts(r!)).toContain('Older output is temporarily unreadable · Retry');
+    await press(r!, 'load-history');
+    expect(textReads).toBe(4);
+    expect(texts(r!)).toContain('Older output is temporarily unreadable · Retry');
     act(() => r!.unmount());
   });
 

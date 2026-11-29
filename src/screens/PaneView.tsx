@@ -74,8 +74,9 @@ export function scrollbackHeader(output: PaneOutput | null, agent: boolean, hist
     return 'history-shown';
   }
   if (!output) return 'loading';
-  if (output.truncated) return 'load-more';
   if (history.kind === 'failed') return 'history-failed';
+  if (history.kind === 'unreadable') return 'history-unreadable';
+  if (output.truncated) return 'load-more';
   if (!agent) {
     if (output.source !== 'visible') return 'start';
     if (history.kind === 'idle') return output.refused ? 'history-screen' : 'history-unreadable';
