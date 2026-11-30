@@ -29,7 +29,7 @@ export function findHerdrScript(herdrPath?: string): string {
   ].join('; ');
 }
 
-const wrap = (script: string) => {
+export const wrap = (script: string) => {
   if (/['\n]/.test(script)) throw new Error('script must not contain single quotes or newlines');
   return `sh -c '${script}'`;
 };
@@ -61,12 +61,18 @@ export type DiscoveryResult = {
   herdrFound: boolean;
 };
 
-export function parseDiscovery(stdout: string): DiscoveryResult {
+/** Parses a command script's `TAG\tvalue` output lines into a lookup. */
+export function parseFields(stdout: string): Map<string, string> {
   const fields = new Map<string, string>();
   for (const line of stdout.split('\n')) {
     const tab = line.indexOf('\t');
     if (tab > 0) fields.set(line.slice(0, tab), line.slice(tab + 1).trim());
   }
+  return fields;
+}
+
+export function parseDiscovery(stdout: string): DiscoveryResult {
+  const fields = parseFields(stdout);
   const bin = fields.get('HERDR') ?? '';
   const herdrBin = bin.startsWith('/') ? bin : null;
 
